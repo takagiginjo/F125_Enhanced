@@ -1,2 +1,2 @@
-# F125_Enhanced
-
+# F1 25 Graphics Enhanced — shader inventory v0.1
+Read-only diagnostic, no render changes or protection modifications. Use only where ReShade add-ons are permitted. Build with the included Windows GitHub Actions workflow or CMake and a compatible ReShade SDK. SDK main is fetched at build time; match the installed runtime if necessary. Place the compiled addon64 in the configured ReShade add-on directory. Disable experimental graphics effects to reduce noise. Launch a supported session, load a track, drive briefly and open a replay. Exit and collect F1GraphicsProbe/pipelines.log and the unique shader binaries in F1GraphicsProbe (relative to process working directory). Startup capture may cause stutter or disk use; remove addon after testing. No native shader replacement, resource binding capture or FPS limiter in this revision. Windows compilation and runtime not tested here.

@@ -1,0 +1,18 @@
+name: Windows graphics probe
+on: [workflow_dispatch, push]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch SDK
+        run: git clone --depth 1 https://github.com/crosire/reshade.git sdk
+      - name: Configure
+        run: cmake -S . -B build -A x64 -DRESHADE_INCLUDE=${{ github.workspace }}/sdk/include
+      - name: Build
+        run: cmake --build build --config Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: F1GraphicsProbe
+          path: build/Release/F1GraphicsProbe.addon64
+          if-no-files-found: error

@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.20)
+project(F1GraphicsProbe LANGUAGES CXX)
+set(RESHADE_INCLUDE "" CACHE PATH "ReShade SDK include directory")
+add_library(F1GraphicsProbe SHARED probe.cpp)
+target_include_directories(F1GraphicsProbe PRIVATE "${RESHADE_INCLUDE}")
+target_compile_features(F1GraphicsProbe PRIVATE cxx_std_17)
+set_target_properties(F1GraphicsProbe PROPERTIES PREFIX "" SUFFIX ".addon64")
