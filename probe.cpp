@@ -55,11 +55,11 @@ static void poll_controls() {
 }
 static void overlay(effect_runtime *) {
     int current=selected.load(), mode=current<7?1:0, preset=current%7;
-    bool changed=ImGui::Combo("Motion blur",&mode,"Original\0Vector\0");
+    bool changed=ImGui::Combo("Motion blur",&mode,"Original\0Vector (native fallback experiment)\0");
     char label[32]; snprintf(label,sizeof(label),"%d%%",steps[preset]);
     changed=ImGui::SliderInt("Shutter speed",&preset,0,6,label) || changed;
     int q=quality.load();
-    if(mode) ImGui::TextUnformatted("Samples: 32 (fixed, experimental)");
+    if(mode) ImGui::TextUnformatted("Samples: 32 (+center), native fallback experiment");
     else changed=ImGui::Combo("Native samples",&q,"Stock\0" "16 (+center)\0" "32 (+center)\0" "64 (+center)\0") || changed;
     ImGui::TextUnformatted("Native CAS removal: enabled");
     if(ImGui::Button("Restore defaults")) {mode=0;preset=2;q=2;changed=true;}
@@ -181,7 +181,15 @@ static void on_bind(command_list *cl,pipeline_stage stages,pipeline p) {
     pipeline replacement{}; int index=selected.load(); int q=quality.load(); uint64_t shader_hash=0;
     { std::lock_guard<std::mutex> g(guard); auto i=mb_pipelines.find(p.handle);
       if(i==mb_pipelines.end()) mb_bound.erase(cl); else { mb_bound[cl]=i->second; shader_hash=i->second; }
-      if(index<7) { auto j=clones.find(p.handle); if(j!=clones.end()) replacement=j->second[index]; }
+      if(index<7) {
+          if(shader_hash==0x729704b01104a696ull || shader_hash==0xcbff463571d9a97aull) {
+              auto hi=quality_clones.find(p.handle);
+              if(hi!=quality_clones.end()) replacement=hi->second[14+index];
+              if(!replacement.handle) {auto j=native_clones.find(p.handle); if(j!=native_clones.end()) replacement=j->second[index];}
+          } else if(shader_hash==0x764433b9fd3fb161ull) {
+              auto j=native_clones.find(p.handle);if(j!=native_clones.end()) replacement=j->second[index];
+          } else {auto j=clones.find(p.handle);if(j!=clones.end()) replacement=j->second[index];}
+      }
       else { auto j=native_clones.find(p.handle); if(j!=native_clones.end()) replacement=j->second[index-7]; auto hi=quality_clones.find(p.handle); if(q && hi!=quality_clones.end() && hi->second[q*7+index-7].handle) replacement=hi->second[q*7+index-7]; } }
     if(replacement.handle) {
         internal=true; cl->bind_pipeline(stages,replacement); internal=false;
@@ -224,7 +232,7 @@ static void binding(command_list *cl,pipeline_layout l,uint32_t param,const char
 static void on_constants(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,uint32_t first,uint32_t count,const void*) { binding(cl,l,param,"constants",first,count); }
 static void on_descriptors(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,const descriptor_table_update &u) { binding(cl,l,param,"push_descriptors",u.binding,u.count); }
 static void on_tables(command_list *cl,shader_stage,pipeline_layout l,uint32_t first,uint32_t count,const descriptor_table*,uint32_t,const uint32_t*) { binding(cl,l,first,"tables",first,count); }
-extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.3 experimental";
+extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.4 experimental";
 extern "C" __declspec(dllexport) const char *DESCRIPTION="Native CAS bypass and experimental Vector Motion Blur";
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime) {
     if(!reshade::register_addon(addon,runtime)) return false;

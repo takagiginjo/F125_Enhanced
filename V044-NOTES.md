@@ -1,0 +1,2 @@
+# v0.4.4 partial experiment
+Experimental Vector selection now uses the verified native apply path at 32-quality when legacy shaders are bound; this is a native fallback, not an independent vector algorithm. Existing apply_new replacements remain available on their original hashes. Native quality and shutter controls and CAS are retained. Rejection and lighting controls are not implemented in this revision. Test both modes at 0/50/100 and send F125Enhanced.log. Use only where add-ons are permitted.
