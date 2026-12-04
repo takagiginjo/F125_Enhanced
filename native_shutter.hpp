@@ -96,7 +96,7 @@ template<class Patch> inline ComPtr<IDxcBlob> build_ir(const void *code,size_t s
     return result;
 }
 
-inline bool soften(std::string &ir) {
+inline bool soften(std::string &ir,int strength=1) {
     // Experimental: allow moderate coverage across a far-depth boundary only
     // for a non-sky, distant center and with the original packed velocity
     // flags clear at both pixels. Keep near geometry and native normalization.
@@ -108,20 +108,20 @@ inline bool soften(std::string &ir) {
         std::string code="  "+raw+a.substr(a.find(" ="))+"\n";
         code+="  "+same+" = icmp eq i32 %"+st+", 0\n";
         const std::string distant="%f125_distant"+v, geometry="%f125_geom"+v, eligible="%f125_eligible"+v, flags="%f125_flags"+v;
-        code+="  "+distant+" = fcmp fast olt float %92, 0x3F947AE140000000\n";
+        code+="  "+distant+" = fcmp fast olt float %92, "+std::string(strength>=2?"0x3FA99999A0000000":"0x3F947AE140000000")+"\n";
         code+="  "+geometry+" = and i1 %104, "+distant+"\n";
         code+="  "+flags+" = and i1 "+same+", %103\n";
         code+="  "+allow+" = and i1 "+flags+", "+geometry+"\n";
-        code+="  "+floor+" = call float @dx.op.binary.f32(i32 35, float "+raw+", float 0x3FD6666660000000)\n";
+        code+="  "+floor+" = call float @dx.op.binary.f32(i32 35, float "+raw+", float "+std::string(strength>=2?"0x3FE6666660000000":"0x3FD6666660000000")+")\n";
         code+="  %"+v+" = select i1 "+allow+", float "+floor+", float "+raw;
         ir.replace(pos,a.size(),code);
     }
     return true;
 }
-inline ComPtr<IDxcBlob> build(const void *code,size_t size,uint64_t hash,int preset,int quality=0,bool soft=false) {
+inline ComPtr<IDxcBlob> build(const void *code,size_t size,uint64_t hash,int preset,int quality=0,int soft=0) {
     return build_ir(code,size,[=](std::string &ir){
         if((preset!=50 || quality!=0) && !patch(ir,hash,preset,quality))return false;
-        if(soft) return (hash==0x729704b01104a696ull || hash==0xcbff463571d9a97aull) && soften(ir);
+        if(soft) return (hash==0x729704b01104a696ull || hash==0xcbff463571d9a97aull) && soften(ir,soft);
         return preset!=50 || quality!=0;
     });
 }

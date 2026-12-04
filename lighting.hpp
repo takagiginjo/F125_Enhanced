@@ -9,14 +9,16 @@ namespace lighting {
 enum Control { Bloom, Radius, Threshold, Streaks, Flare, AO, Fog, Count };
 inline constexpr const char *names[]={"Bloom intensity","Bloom radius (sigma)","Bloom threshold","Light streaks","Lens flare intensity","Ambient occlusion intensity","Volumetric fog scale"};
 inline constexpr const char *keys[]={"Bloom","Radius","Threshold","Streaks","Flare","AO","Fog"};
-inline constexpr int steps[]={0,50,75,100,125,150,200};
+inline constexpr int steps[]={0,50,75,100,125,150,200,250,300,400,600,800};
+inline constexpr int step_count=12;
+inline constexpr int max_step[Count]={11,9,9,9,9,8,8};
 inline constexpr int neutral=3;
 inline std::array<std::atomic<int>,Count> values{};
 inline std::atomic<int> grade{0};
 inline std::atomic<bool> bloom_test{false};
 // Grade presets are intentionally mild display-space RGB balance, not a new HDR transfer function.
 inline constexpr const char *grade_names="Native Default\0Natural Broadcast\0Cinematic Golden Hour\0Cinematic Night\0Realistic Rain\0";
-inline constexpr int presets[5][Count]={{3,3,3,3,3,3,3},{2,3,3,2,2,3,3},{4,4,2,4,3,4,4},{4,4,4,4,2,4,3},{3,3,3,2,1,4,4}};
+inline constexpr int presets[5][Count]={{3,3,3,3,3,3,3},{3,3,3,2,2,4,3},{8,5,2,6,4,5,5},{9,6,3,7,5,5,4},{5,5,3,4,2,5,6}};
 inline int kind(uint64_t h){
  switch(h){
  case 0x319c7cc35bf3f9f7ull:return Bloom;
@@ -29,10 +31,10 @@ inline int kind(uint64_t h){
  default:return -1;
  }
 }
-inline int nearest(int v){int i=0;for(int j=1;j<7;++j)if(std::abs(v-steps[j])<std::abs(v-steps[i]))i=j;return i;}
+inline int nearest(int v,int k){int i=0;for(int j=1;j<=max_step[k];++j)if(std::abs(v-steps[j])<std::abs(v-steps[i]))i=j;return i;}
 inline int clamp_grade(int v){return v>=0 && v<=4?v:0;}
 inline void load(){
- for(int i=0;i<Count;++i){int x=nearest(GetPrivateProfileIntA("Lighting",keys[i],100,".\\F125Enhanced.ini"));values[i].store((i==Radius||i==Threshold)&&x==0?1:x);}
+ for(int i=0;i<Count;++i){int x=nearest(GetPrivateProfileIntA("Lighting",keys[i],100,".\\F125Enhanced.ini"),i);values[i].store((i==Radius||i==Threshold)&&x==0?1:x);}
  grade.store(clamp_grade(GetPrivateProfileIntA("Lighting","Grade",0,".\\F125Enhanced.ini")));
 }
 inline void save(){
@@ -49,7 +51,7 @@ inline bool scale_def(std::string &ir,const std::string &id,const std::string &e
  return native_shutter::replace_once(ir,anchor,"  "+raw+" = "+expr+"\n  %"+id+" = "+(add?"fadd":"fmul")+" fast float "+raw+", "+fp(f));
 }
 inline bool patch(std::string &ir,uint64_t h,int v,int g,bool test=false){
- int k=kind(h);if(k<0||v<0||v>6)return false;
+ int k=kind(h);if(k<0||v<0||v>max_step[k])return false;
  float f=test?8.0f:steps[v]/100.0f;
  if((k==Radius||k==Threshold)&&v==0)return false;
  if(v!=neutral){
