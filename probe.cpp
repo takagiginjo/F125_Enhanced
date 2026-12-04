@@ -1,3 +1,5 @@
+#define ImTextureID ImU64
+#include <imgui.h>
 #include <reshade.hpp>
 #include <windows.h>
 #include <cstdint>
@@ -36,6 +38,7 @@ static thread_local bool internal=false;
 static std::atomic<int> selected{2};
 static std::atomic<unsigned long long> last_poll{0};
 static std::atomic<unsigned> swaps{0};
+static std::unordered_set<uint64_t> logged_binds;
 static void poll_controls() {
     auto now=GetTickCount64(); auto last=last_poll.load();
     if(now-last<250 || !last_poll.compare_exchange_strong(last,now)) return;
@@ -44,6 +47,23 @@ static void poll_controls() {
     value = value < 0 ? 0 : (value > 200 ? 200 : value);
     int index=0; for(int i=1;i<7;++i) if(std::abs(value-steps[i])<std::abs(value-steps[index])) index=i;
     selected.store(mode?index:index+7);
+}
+static void overlay(effect_runtime *) {
+    int current=selected.load(), mode=current<7?1:0, preset=current%7;
+    bool changed=ImGui::Combo("Motion blur",&mode,"Original\0Vector\0");
+    char label[32]; snprintf(label,sizeof(label),"%d%%",steps[preset]);
+    changed=ImGui::SliderInt("Shutter speed",&preset,0,6,label) || changed;
+    ImGui::TextUnformatted(mode?"Samples: 32 (fixed)":"Samples: native");
+    ImGui::TextUnformatted("Native CAS removal: enabled");
+    if(ImGui::Button("Restore defaults")) {mode=0;preset=2;changed=true;}
+    if(changed) {
+        selected.store(mode?preset:preset+7);
+        WritePrivateProfileStringA("MotionBlur","Vector",mode?"1":"0",".\\F125Enhanced.ini");
+        char value[16]; snprintf(value,sizeof(value),"%d",steps[preset]);
+        WritePrivateProfileStringA("MotionBlur","ShutterSpeed",value,".\\F125Enhanced.ini");
+        std::lock_guard<std::mutex> g(guard);
+        if(logfile){fprintf(logfile,"GUI mode=%d shutter=%d\n",mode,steps[preset]);fflush(logfile);}
+    }
 }
 static uint64_t hash(const void *p,size_t n) {
     uint64_t h=14695981039346656037ull; auto b=static_cast<const unsigned char*>(p);
@@ -128,14 +148,22 @@ static void on_destroy_pipeline(device *dev,pipeline p) {
 }
 static void on_bind(command_list *cl,pipeline_stage stages,pipeline p) {
     if(internal || cl->get_device()->get_api()!=device_api::d3d12 || !(static_cast<uint32_t>(stages)&static_cast<uint32_t>(pipeline_stage::pixel_shader))) return;
-    poll_controls(); pipeline replacement{}; int index=selected.load();
+    pipeline replacement{}; int index=selected.load(); uint64_t shader_hash=0;
     { std::lock_guard<std::mutex> g(guard); auto i=mb_pipelines.find(p.handle);
-      if(i==mb_pipelines.end()) mb_bound.erase(cl); else mb_bound[cl]=i->second;
+      if(i==mb_pipelines.end()) mb_bound.erase(cl); else { mb_bound[cl]=i->second; shader_hash=i->second; }
       if(index<7) { auto j=clones.find(p.handle); if(j!=clones.end()) replacement=j->second[index]; }
       else { auto j=native_clones.find(p.handle); if(j!=native_clones.end()) replacement=j->second[index-7]; } }
     if(replacement.handle) {
         internal=true; cl->bind_pipeline(stages,replacement); internal=false;
-        if(swaps.fetch_add(1)<24) { std::lock_guard<std::mutex> g(guard); if(logfile){fprintf(logfile,"%s MB bound shutter=%d\n",index<7?"Vector":"Original",steps[index%7]);fflush(logfile);} }
+        
+    }
+    if(shader_hash) {
+        std::lock_guard<std::mutex> g(guard);
+        const uint64_t key=shader_hash ^ (uint64_t(index+1)<<56);
+        if(logfile && logged_binds.insert(key).second) {
+            fprintf(logfile,"MB bind hash=%016llx mode=%s shutter=%d replacement=%d\n",(unsigned long long)shader_hash,index<7?"Vector":"Original",steps[index%7],replacement.handle!=0);
+            fflush(logfile);
+        }
     }
 }
 static void on_reset(command_list *cl) { std::lock_guard<std::mutex> g(guard); mb_bound.erase(cl); }
@@ -166,7 +194,7 @@ static void binding(command_list *cl,pipeline_layout l,uint32_t param,const char
 static void on_constants(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,uint32_t first,uint32_t count,const void*) { binding(cl,l,param,"constants",first,count); }
 static void on_descriptors(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,const descriptor_table_update &u) { binding(cl,l,param,"push_descriptors",u.binding,u.count); }
 static void on_tables(command_list *cl,shader_stage,pipeline_layout l,uint32_t first,uint32_t count,const descriptor_table*,uint32_t,const uint32_t*) { binding(cl,l,first,"tables",first,count); }
-extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.1 experimental";
+extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.2 experimental";
 extern "C" __declspec(dllexport) const char *DESCRIPTION="Native CAS bypass and experimental Vector Motion Blur";
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime) {
     if(!reshade::register_addon(addon,runtime)) return false;
@@ -174,6 +202,7 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime) {
     const bool dxc_ready=native_shutter::init(addon);
     if(logfile){fprintf(logfile,"Native shutter DXC runtime: %s\n",dxc_ready?"loaded":"unavailable; original fallback");fflush(logfile);}
     poll_controls();
+    reshade::register_overlay("F125 Enhanced",overlay);
     reshade::register_event<reshade::addon_event::create_pipeline>(on_create);
     reshade::register_event<reshade::addon_event::init_pipeline>(on_pipeline);
     reshade::register_event<reshade::addon_event::destroy_pipeline>(on_destroy_pipeline);
@@ -187,6 +216,7 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime) {
     return true;
 }
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon,HMODULE runtime) {
+    reshade::unregister_overlay("F125 Enhanced",overlay);
     reshade::unregister_event<reshade::addon_event::bind_descriptor_tables>(on_tables);
     reshade::unregister_event<reshade::addon_event::push_descriptors>(on_descriptors);
     reshade::unregister_event<reshade::addon_event::push_constants>(on_constants);
