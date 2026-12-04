@@ -13,11 +13,12 @@ inline bool replace_once(std::string &s,const std::string &from,const std::strin
     if(at==std::string::npos || s.find(from,at+from.size())!=std::string::npos) return false;
     s.replace(at,from.size(),to); return true;
 }
-inline bool patch(std::string &ir,uint64_t hash,int preset) {
+inline bool patch(std::string &ir,uint64_t hash,int preset,int quality=0) {
     const char *factor=nullptr;
     switch(preset) {
     case 0: factor="0.000000e+00"; break;
     case 25: factor="5.000000e-01"; break;
+    case 50: factor="1.000000e+00"; break;
     case 75: factor="1.500000e+00"; break;
     case 100: factor="2.000000e+00"; break;
     case 150: factor="3.000000e+00"; break;
@@ -28,6 +29,18 @@ inline bool patch(std::string &ir,uint64_t hash,int preset) {
     const bool legacy=hash==0x729704b01104a696ull || hash==0xcbff463571d9a97aull;
     if(!generation && !legacy) return false;
     if(ir.find(generation?"define void @generate_velocity_buffer()":"define void @apply()")==std::string::npos) return false;
+    if(quality && legacy) {
+        const std::string cap=hash==0x729704b01104a696ull?"9.000000e+00":"1.500000e+01";
+        const char *target=quality==16?"1.700000e+01":quality==32?"3.300000e+01":quality==64?"6.500000e+01":nullptr;
+        if(!target) return false;
+        if(!replace_once(ir,"%269 = call float @dx.op.binary.f32(i32 36, float %268, float "+cap+")",
+            "%269 = call float @dx.op.binary.f32(i32 36, float %268, float "+target+")")) return false;
+        // Increase sampling density while leaving the UV span and weighted accumulation untouched.
+        // The stock pixel-length bound is retained at zero and short motion.
+        if(!replace_once(ir,"%268 = call float @dx.op.binary.f32(i32 35, float %267, float 1.000000e+00)",
+            "%f125_density = fmul fast float %267, 2.000000e+00\n  %268 = call float @dx.op.binary.f32(i32 35, float %f125_density, float 1.000000e+00)")) return false;
+    }
+    if(preset==50) return legacy && quality!=0;
     const std::string anchor=generation?"  %226 = extractvalue %dx.types.CBufRet.f32 %209, 3":"  %257 = extractvalue %dx.types.CBufRet.f32 %245, 3";
     const std::string value=generation?"%226":"%257";
     auto pos=ir.find(anchor);
@@ -49,7 +62,7 @@ inline bool init(HMODULE addon) {
     return compiler!=nullptr;
 }
 inline void shutdown() { if(compiler) FreeLibrary(compiler); compiler=nullptr; }
-inline ComPtr<IDxcBlob> build(const void *code,size_t size,uint64_t hash,int preset) {
+inline ComPtr<IDxcBlob> build(const void *code,size_t size,uint64_t hash,int preset,int quality=0) {
     if(!compiler || !code || size>UINT32_MAX) return {};
     auto create=reinterpret_cast<DxcCreateInstanceProc>(GetProcAddress(compiler,"DxcCreateInstance"));
     if(!create) return {};
@@ -69,7 +82,7 @@ inline ComPtr<IDxcBlob> build(const void *code,size_t size,uint64_t hash,int pre
     auto start=ir.find("target datalayout");
     if(start==std::string::npos) return {};
     ir.erase(0,start);
-    if(!patch(ir,hash,preset) || ir.size()>UINT32_MAX) return {};
+    if(!patch(ir,hash,preset,quality) || ir.size()>UINT32_MAX) return {};
     if(FAILED(lib->CreateBlobWithEncodingFromPinned(reinterpret_cast<const BYTE*>(ir.data()),static_cast<UINT32>(ir.size()),CP_UTF8,&patched))) return {};
     ComPtr<IDxcOperationResult> assembled;
     HRESULT status=E_FAIL;
