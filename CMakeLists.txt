@@ -18,7 +18,15 @@ foreach(mode IN ITEMS resize copy)
     COMMAND "${DXC_EXECUTABLE}" -T cs_6_6 -E main -O3 ${extra} -Fo "${GEN}/cas_${mode}.dxil" -Fh "${GEN}/cas_${mode}.h" -Vn "cas_${mode}" "${SHADER}"
     DEPENDS "${SHADER}" VERBATIM)
 endforeach()
-add_library(F125Enhanced SHARED probe.cpp "${GEN}/cas_resize.h" "${GEN}/cas_copy.h")
+set(MB_HEADERS)
+foreach(shutter IN ITEMS 0 25 50 75 100 150 200)
+  set(header "${GEN}/mb_${shutter}.h")
+  add_custom_command(OUTPUT "${header}"
+    COMMAND "${DXC_EXECUTABLE}" -T ps_6_6 -E main -O3 -D SHUTTER=${shutter} -Fh "${header}" -Vn "mb_${shutter}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vector_mb.hlsl"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vector_mb.hlsl" VERBATIM)
+  list(APPEND MB_HEADERS "${header}")
+endforeach()
+add_library(F125Enhanced SHARED ${MB_HEADERS} probe.cpp "${GEN}/cas_resize.h" "${GEN}/cas_copy.h")
 target_include_directories(F125Enhanced PRIVATE "${RESHADE_INCLUDE}" "${GEN}")
 target_compile_features(F125Enhanced PRIVATE cxx_std_17)
 set_target_properties(F125Enhanced PROPERTIES PREFIX "" SUFFIX ".addon64")
