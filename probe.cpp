@@ -16,6 +16,7 @@
 #include "native_shutter.hpp"
 #include <cstring>
 #include "lighting.hpp"
+#include "fps_limiter.hpp"
 #include "mb_0.h"
 #include "mb_25.h"
 #include "mb_50.h"
@@ -61,6 +62,7 @@ static void poll_controls() {
     quality.store(q==16?1:q==64?3:q==0?0:2);
     soft_rejection.store(GetPrivateProfileIntA("MotionBlur","SoftRejection",0,".\\F125Enhanced.ini")!=0);
     lighting::load();
+    fps_limiter::load();
 }
 static void overlay(effect_runtime *) {
     int current=selected.load(), mode=current<7?1:0, preset=current%7;
@@ -102,6 +104,7 @@ static void overlay(effect_runtime *) {
         }
     }
     if(ImGui::Button("Reset lighting to native"))lighting::apply_preset(0);
+    fps_limiter::overlay();
 }
 static uint64_t hash(const void *p,size_t n) {
     uint64_t h=14695981039346656037ull; auto b=static_cast<const unsigned char*>(p);
@@ -270,6 +273,7 @@ static void on_bind(command_list *cl,pipeline_stage stages,pipeline p) {
           } else {auto j=clones.find(p.handle);if(j!=clones.end()) replacement=j->second[index];}
       }
       else { auto j=native_clones.find(p.handle); if(j!=native_clones.end()) replacement=j->second[index-7]; auto hi=quality_clones.find(p.handle); if(q && hi!=quality_clones.end() && hi->second[q*7+index-7].handle) replacement=hi->second[q*7+index-7]; } }
+    if(shader_hash==0x729704b01104a696ull || shader_hash==0xcbff463571d9a97aull || shader_hash==0x0fb42390d3d14167ull || shader_hash==0x801bc1458756ac41ull)fps_limiter::mark(cl);
     if(soft_rejection.load()){
         std::lock_guard<std::mutex> g(guard);auto s=soft_clones.find(p.handle);
         if(s!=soft_clones.end()){auto x=s->second[(index<7?2:q)*7+index%7];if(x.handle)replacement=x;}
@@ -287,7 +291,7 @@ static void on_bind(command_list *cl,pipeline_stage stages,pipeline p) {
         }
     }
 }
-static void on_reset(command_list *cl) { std::lock_guard<std::mutex> g(guard); mb_bound.erase(cl); }
+static void on_reset(command_list *cl) { fps_limiter::reset(cl); std::lock_guard<std::mutex> g(guard); mb_bound.erase(cl); }
 static void on_layout(device *dev,uint32_t n,const pipeline_layout_param *p,pipeline_layout layout) {
     if(dev->get_api()!=device_api::d3d12) return;
     std::lock_guard<std::mutex> g(guard); if(!logfile) return;
@@ -315,7 +319,7 @@ static void binding(command_list *cl,pipeline_layout l,uint32_t param,const char
 static void on_constants(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,uint32_t first,uint32_t count,const void*) { binding(cl,l,param,"constants",first,count); }
 static void on_descriptors(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,const descriptor_table_update &u) { binding(cl,l,param,"push_descriptors",u.binding,u.count); }
 static void on_tables(command_list *cl,shader_stage,pipeline_layout l,uint32_t first,uint32_t count,const descriptor_table*,uint32_t,const uint32_t*) { binding(cl,l,first,"tables",first,count); }
-extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.5 experimental";
+extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.6 experimental";
 extern "C" __declspec(dllexport) const char *DESCRIPTION="Native CAS bypass and experimental Vector Motion Blur";
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime) {
     if(!reshade::register_addon(addon,runtime)) return false;
@@ -324,6 +328,11 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime) {
     if(logfile){fprintf(logfile,"Native shutter DXC runtime: %s\n",dxc_ready?"loaded":"unavailable; original fallback");fflush(logfile);}
     poll_controls();
     reshade::register_overlay("F125 Enhanced",overlay);
+    reshade::register_event<reshade::addon_event::execute_command_list>(fps_limiter::execute);
+    reshade::register_event<reshade::addon_event::execute_secondary_command_list>(fps_limiter::secondary);
+    reshade::register_event<reshade::addon_event::destroy_command_queue>(fps_limiter::destroy_queue);
+    reshade::register_event<reshade::addon_event::destroy_swapchain>(fps_limiter::destroy_swapchain);
+    reshade::register_event<reshade::addon_event::present>(fps_limiter::present);
     reshade::register_event<reshade::addon_event::create_pipeline>(on_create);
     reshade::register_event<reshade::addon_event::init_pipeline>(on_pipeline);
     reshade::register_event<reshade::addon_event::destroy_pipeline>(on_destroy_pipeline);
@@ -338,6 +347,11 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime) {
 }
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon,HMODULE runtime) {
     reshade::unregister_overlay("F125 Enhanced",overlay);
+    reshade::unregister_event<reshade::addon_event::present>(fps_limiter::present);
+    reshade::unregister_event<reshade::addon_event::destroy_swapchain>(fps_limiter::destroy_swapchain);
+    reshade::unregister_event<reshade::addon_event::destroy_command_queue>(fps_limiter::destroy_queue);
+    reshade::unregister_event<reshade::addon_event::execute_secondary_command_list>(fps_limiter::secondary);
+    reshade::unregister_event<reshade::addon_event::execute_command_list>(fps_limiter::execute);
     reshade::unregister_event<reshade::addon_event::bind_descriptor_tables>(on_tables);
     reshade::unregister_event<reshade::addon_event::push_descriptors>(on_descriptors);
     reshade::unregister_event<reshade::addon_event::push_constants>(on_constants);
