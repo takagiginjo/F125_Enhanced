@@ -44,6 +44,13 @@
 #include "mb_100.h"
 #include "mb_150.h"
 #include "mb_200.h"
+#include "mb_thin_0.h"
+#include "mb_thin_25.h"
+#include "mb_thin_50.h"
+#include "mb_thin_75.h"
+#include "mb_thin_100.h"
+#include "mb_thin_150.h"
+#include "mb_thin_200.h"
 using namespace reshade::api;
 static_assert(RESHADE_API_VERSION == 20, "Build with ReShade 6.8.0 SDK");
 static std::mutex guard;
@@ -62,6 +69,8 @@ static std::unordered_set<uint64_t> sharpen_logged;
 static std::array<std::atomic<unsigned>,lighting::Count> light_seen{};
 static std::array<std::atomic<int>,lighting::Count> light_state{};
 static const blob variants[] = {{mb_0,sizeof(mb_0)},{mb_25,sizeof(mb_25)},{mb_50,sizeof(mb_50)},{mb_75,sizeof(mb_75)},{mb_100,sizeof(mb_100)},{mb_150,sizeof(mb_150)},{mb_200,sizeof(mb_200)}};
+static const blob thin_variants[]={{mb_thin_0,sizeof(mb_thin_0)},{mb_thin_25,sizeof(mb_thin_25)},{mb_thin_50,sizeof(mb_thin_50)},{mb_thin_75,sizeof(mb_thin_75)},{mb_thin_100,sizeof(mb_thin_100)},{mb_thin_150,sizeof(mb_thin_150)},{mb_thin_200,sizeof(mb_thin_200)}};
+static std::unordered_map<uint64_t,std::array<pipeline,7>> thin_clones;
 static std::unordered_map<uint64_t,std::array<pipeline,7>> clones;
 static std::unordered_map<uint64_t,std::array<pipeline,7>> native_clones;
 static thread_local bool internal=false;
@@ -101,7 +110,7 @@ static void overlay(effect_runtime *) {
     if(mode) ImGui::TextUnformatted("Samples: 32 (+center), native fallback experiment");
     else changed=ImGui::Combo("Native samples",&q,"Stock\0" "16 (+center)\0" "32 (+center)\0" "64 (+center)\0") || changed;
     bool soft=soft_rejection.load();
-    if(ImGui::Checkbox("Soft rejection (experimental)",&soft)){
+    if(ImGui::Checkbox("Thin-detail rejection (experimental)",&soft)){
         soft_rejection.store(soft);
         WritePrivateProfileStringA("MotionBlur","SoftRejection",soft?"1":"0",".\\F125Enhanced.ini");
     }
@@ -226,7 +235,7 @@ static void on_pipeline(device *dev,pipeline_layout layout,uint32_t count,const 
             continue;
         }
         if(subs[i].type!=pipeline_subobject_type::pixel_shader || !is_mb(h))continue;
-        std::array<pipeline,7> replacement{}, native{};
+        std::array<pipeline,7> replacement{}, native{}, thin{};
         if(h==0x0fb42390d3d14167ull || h==0x801bc1458756ac41ull) {
             std::vector<pipeline_subobject> copy(subs,subs+count);
             internal=true;
@@ -234,6 +243,8 @@ static void on_pipeline(device *dev,pipeline_layout layout,uint32_t count,const 
                 shader_desc shader=d; shader.code=variants[j].data; shader.code_size=variants[j].size; shader.entry_point=nullptr;
                 copy[i].data=&shader;
                 if(!dev->create_pipeline(layout,count,copy.data(),&replacement[j])) replacement[j]={};
+                shader.code=thin_variants[j].data;shader.code_size=thin_variants[j].size;
+                if(!dev->create_pipeline(layout,count,copy.data(),&thin[j]))thin[j]={};
             }
             internal=false;
         }
@@ -293,6 +304,8 @@ static void on_pipeline(device *dev,pipeline_layout layout,uint32_t count,const 
             fprintf(logfile,"\n"); fflush(logfile);
         }
         for(auto q:replacement) if(q.handle) { clones[p.handle]=replacement; break; }
+        for(auto q:thin)if(q.handle){thin_clones[p.handle]=thin;break;}
+        if(logfile && (h==0x0fb42390d3d14167ull || h==0x801bc1458756ac41ull)){fprintf(logfile,"Thin vector %016llx clones:",(unsigned long long)h);for(auto q:thin)fprintf(logfile," %d",q.handle!=0);fprintf(logfile,"\n");fflush(logfile);}
         if(logfile) { fprintf(logfile,"MB pipeline %016llx layout=%016llx clones:",(unsigned long long)h,(unsigned long long)layout.handle); for(auto q:replacement) fprintf(logfile," %d",q.handle!=0); fprintf(logfile,"\n"); fflush(logfile); }
     }
 }
@@ -304,10 +317,10 @@ static void on_destroy_pipeline(device *dev,pipeline p) {
     auto l=light_clones.find(p.handle);if(l!=light_clones.end()){lights=l->second.variants;light_clones.erase(l);}
     auto s=soft_clones.find(p.handle);if(s!=soft_clones.end()){soft=s->second;soft_clones.erase(s);}}
     internal=true;for(auto x:sharp)if(x.handle)dev->destroy_pipeline(x);for(auto x:lights)if(x.handle)dev->destroy_pipeline(x);for(auto x:soft)if(x.handle)dev->destroy_pipeline(x);internal=false;
-    std::array<pipeline,7> replacement{}, native{};
+    std::array<pipeline,7> replacement{}, native{}, thin{};
     std::array<pipeline,28> high{};
-    { std::lock_guard<std::mutex> g(guard); auto hi=quality_clones.find(p.handle); if(hi!=quality_clones.end()){high=hi->second;quality_clones.erase(hi);} mb_pipelines.erase(p.handle); auto i=clones.find(p.handle); if(i!=clones.end()){replacement=i->second;clones.erase(i);} auto n=native_clones.find(p.handle); if(n!=native_clones.end()){native=n->second;native_clones.erase(n);} }
-    internal=true; for(auto q:high) if(q.handle) dev->destroy_pipeline(q); for(auto q:replacement) if(q.handle) dev->destroy_pipeline(q); for(auto q:native) if(q.handle) dev->destroy_pipeline(q); internal=false;
+    { std::lock_guard<std::mutex> g(guard); auto hi=quality_clones.find(p.handle); if(hi!=quality_clones.end()){high=hi->second;quality_clones.erase(hi);} mb_pipelines.erase(p.handle); auto ti=thin_clones.find(p.handle);if(ti!=thin_clones.end()){thin=ti->second;thin_clones.erase(ti);} auto i=clones.find(p.handle); if(i!=clones.end()){replacement=i->second;clones.erase(i);} auto n=native_clones.find(p.handle); if(n!=native_clones.end()){native=n->second;native_clones.erase(n);} }
+    internal=true; for(auto q:thin)if(q.handle)dev->destroy_pipeline(q); for(auto q:high) if(q.handle) dev->destroy_pipeline(q); for(auto q:replacement) if(q.handle) dev->destroy_pipeline(q); for(auto q:native) if(q.handle) dev->destroy_pipeline(q); internal=false;
 }
 static void on_bind(command_list *cl,pipeline_stage stages,pipeline p) {
     if(internal || cl->get_device()->get_api()!=device_api::d3d12)return;
@@ -346,9 +359,11 @@ static void on_bind(command_list *cl,pipeline_stage stages,pipeline p) {
       }
       else { auto j=native_clones.find(p.handle); if(j!=native_clones.end()) replacement=j->second[index-7]; auto hi=quality_clones.find(p.handle); if(q && hi!=quality_clones.end() && hi->second[q*7+index-7].handle) replacement=hi->second[q*7+index-7]; } }
     if(shader_hash==0x729704b01104a696ull || shader_hash==0xcbff463571d9a97aull || shader_hash==0x0fb42390d3d14167ull || shader_hash==0x801bc1458756ac41ull)fps_limiter::mark(cl);
+    bool thin_active=false;
     if(soft_rejection.load()){
         std::lock_guard<std::mutex> g(guard);auto s=soft_clones.find(p.handle);
-        if(s!=soft_clones.end()){auto x=s->second[(index<7?2:q)*7+index%7];if(x.handle)replacement=x;}
+        if(s!=soft_clones.end()){auto x=s->second[(index<7?2:q)*7+index%7];if(x.handle){replacement=x;thin_active=true;}}
+        if(index<7){auto t=thin_clones.find(p.handle);if(t!=thin_clones.end()){auto x=t->second[index];if(x.handle){replacement=x;thin_active=true;}}}
     }
     if(replacement.handle) {
         internal=true; cl->bind_pipeline(stages,replacement); internal=false;
@@ -358,7 +373,7 @@ static void on_bind(command_list *cl,pipeline_stage stages,pipeline p) {
         std::lock_guard<std::mutex> g(guard);
         const uint64_t key=shader_hash ^ (uint64_t(index+1+q*16+(soft_rejection.load()?80:0))<<56);
         if(logfile && logged_binds.insert(key).second) {
-            fprintf(logfile,"MB bind hash=%016llx mode=%s shutter=%d samples=%d soft=%d replacement=%d\n",(unsigned long long)shader_hash,index<7?"Vector":"Original",steps[index%7],index<7?32:qualities[q],soft_rejection.load()?1:0,replacement.handle!=0);
+            fprintf(logfile,"MB bind hash=%016llx mode=%s shutter=%d samples=%d soft=%d thin_active=%d replacement=%d\n",(unsigned long long)shader_hash,index<7?"Vector":"Original",steps[index%7],index<7?32:qualities[q],soft_rejection.load()?1:0,thin_active?1:0,replacement.handle!=0);
             fflush(logfile);
         }
     }
@@ -391,7 +406,7 @@ static void binding(command_list *cl,pipeline_layout l,uint32_t param,const char
 static void on_constants(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,uint32_t first,uint32_t count,const void*) { binding(cl,l,param,"constants",first,count); }
 static void on_descriptors(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,const descriptor_table_update &u) { binding(cl,l,param,"push_descriptors",u.binding,u.count); }
 static void on_tables(command_list *cl,shader_stage,pipeline_layout l,uint32_t first,uint32_t count,const descriptor_table*,uint32_t,const uint32_t*) { binding(cl,l,first,"tables",first,count); }
-extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.7 experimental";
+extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.8 experimental";
 extern "C" __declspec(dllexport) const char *DESCRIPTION="Native CAS bypass and experimental Vector Motion Blur";
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime) {
     if(!reshade::register_addon(addon,runtime)) return false;

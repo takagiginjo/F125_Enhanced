@@ -97,9 +97,9 @@ template<class Patch> inline ComPtr<IDxcBlob> build_ir(const void *code,size_t s
 }
 
 inline bool soften(std::string &ir) {
-    // Allow a small contribution only across the far-depth classification,
-    // with the stencil bit clear at both center and sample. Retain all
-    // other native weights and the original normalization.
+    // Experimental: allow moderate coverage across a far-depth boundary only
+    // for a non-sky, distant center and with the original packed velocity
+    // flags clear at both pixels. Keep near geometry and native normalization.
     for(int k=0;k<2;++k) {
         const std::string v=k?"456":"386", st=k?"441":"371";
         const std::string a="  %"+v+" = call float @dx.op.unary.f32(i32 7, float %"+(k?"455":"385")+")";
@@ -107,8 +107,12 @@ inline bool soften(std::string &ir) {
         std::string raw="%f125_raw"+v, same="%f125_same"+v, allow="%f125_allow"+v, floor="%f125_floor"+v;
         std::string code="  "+raw+a.substr(a.find(" ="))+"\n";
         code+="  "+same+" = icmp eq i32 %"+st+", 0\n";
-        code+="  "+allow+" = and i1 "+same+", %103\n";
-        code+="  "+floor+" = call float @dx.op.binary.f32(i32 35, float "+raw+", float 0x3FC0000000000000)\n";
+        const std::string distant="%f125_distant"+v, geometry="%f125_geom"+v, eligible="%f125_eligible"+v, flags="%f125_flags"+v;
+        code+="  "+distant+" = fcmp fast olt float %92, 0x3F947AE140000000\n";
+        code+="  "+geometry+" = and i1 %104, "+distant+"\n";
+        code+="  "+flags+" = and i1 "+same+", %103\n";
+        code+="  "+allow+" = and i1 "+flags+", "+geometry+"\n";
+        code+="  "+floor+" = call float @dx.op.binary.f32(i32 35, float "+raw+", float 0x3FD6666660000000)\n";
         code+="  %"+v+" = select i1 "+allow+", float "+floor+", float "+raw;
         ir.replace(pos,a.size(),code);
     }
