@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.20)
+project(F125LightingProbe LANGUAGES CXX)
+set(RESHADE_INCLUDE "" CACHE PATH "ReShade SDK include directory")
+add_library(F125LightingProbe SHARED lighting_probe.cpp)
+target_include_directories(F125LightingProbe PRIVATE "${RESHADE_INCLUDE}")
+target_compile_features(F125LightingProbe PRIVATE cxx_std_17)
+set_target_properties(F125LightingProbe PROPERTIES PREFIX "" SUFFIX ".addon64")

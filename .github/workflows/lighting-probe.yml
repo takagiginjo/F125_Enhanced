@@ -1,0 +1,26 @@
+name: Windows F125 Lighting Probe
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'lighting-probe/**'
+      - '.github/workflows/lighting-probe.yml'
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch SDK
+        run: git clone --depth 1 --branch v6.8.0 https://github.com/crosire/reshade.git sdk
+      - name: Configure
+        run: cmake -S lighting-probe -B lighting-build -A x64 "-DRESHADE_INCLUDE=${{ github.workspace }}/sdk/include"
+      - name: Build
+        run: cmake --build lighting-build --config Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: F125LightingProbe-v0.1
+          path: |
+            lighting-build/Release/F125LightingProbe.addon64
+            lighting-probe/F125LightingProbe.ini
+            lighting-probe/README.md
+          if-no-files-found: error

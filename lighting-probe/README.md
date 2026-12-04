@@ -1,0 +1,6 @@
+# F125 Lighting Probe v0.1
+Read-only ReShade 6.8.0 API 20 D3D12 addon. No shader replacement, no protection changes. Use only in sessions where addons are permitted. Install alongside the enhancement addon for a dedicated diagnostic session, or alone for a stock baseline. Remove after capture.
+
+Run a night race (Bahrain, Singapore or Las Vegas), drive for about one minute and watch a replay. Optionally try wet weather separately. Exit normally. Zip the F125LightingProbe directory in the process working directory and send it for analysis. Delete or rename old capture folders between sessions.
+
+inventory.tsv inventories unique pixel/compute shader hashes and recorded draw/dispatch counts (indirect counts are requested commands, not GPU-confirmed execution). shaders/ holds binary captures matching embedded lighting keywords, including bloom, exposure, tone mapping, flare, fog, AO, SSR, shadows, rain and reflections. Tags are heuristic; stripped shader names may evade targeting. AllShaders=1 in F125LightingProbe.ini beside the game executable enables broader capture at next launch. 256 MiB binary cap and 16,384 inventory entries per session. Startup and recording overhead are possible. Snapshot every 300 presents and at normal exit. No modifications to main enhancement code. Windows compilation and game testing required.
