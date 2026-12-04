@@ -13,6 +13,7 @@ inline constexpr int steps[]={0,50,75,100,125,150,200};
 inline constexpr int neutral=3;
 inline std::array<std::atomic<int>,Count> values{};
 inline std::atomic<int> grade{0};
+inline std::atomic<bool> bloom_test{false};
 // Grade presets are intentionally mild display-space RGB balance, not a new HDR transfer function.
 inline constexpr const char *grade_names="Native Default\0Natural Broadcast\0Cinematic Golden Hour\0Cinematic Night\0Realistic Rain\0";
 inline constexpr int presets[5][Count]={{3,3,3,3,3,3,3},{2,3,3,2,2,3,3},{4,4,2,4,3,4,4},{4,4,4,4,2,4,3},{3,3,3,2,1,4,4}};
@@ -47,9 +48,9 @@ inline bool scale_def(std::string &ir,const std::string &id,const std::string &e
  const std::string raw="%f125_light_"+id;
  return native_shutter::replace_once(ir,anchor,"  "+raw+" = "+expr+"\n  %"+id+" = "+(add?"fadd":"fmul")+" fast float "+raw+", "+fp(f));
 }
-inline bool patch(std::string &ir,uint64_t h,int v,int g){
+inline bool patch(std::string &ir,uint64_t h,int v,int g,bool test=false){
  int k=kind(h);if(k<0||v<0||v>6)return false;
- float f=steps[v]/100.0f;
+ float f=test?8.0f:steps[v]/100.0f;
  if((k==Radius||k==Threshold)&&v==0)return false;
  if(v!=neutral){
  switch(k){
@@ -85,7 +86,7 @@ inline bool patch(std::string &ir,uint64_t h,int v,int g){
  }
  return v!=neutral || (k==Bloom && g);
 }
-inline ComPtr<IDxcBlob> build(const void *code,size_t size,uint64_t h,int v,int g){
- return native_shutter::build_ir(code,size,[=](std::string &ir){return patch(ir,h,v,g);});
+inline ComPtr<IDxcBlob> build(const void *code,size_t size,uint64_t h,int v,int g,bool test=false){
+ return native_shutter::build_ir(code,size,[=](std::string &ir){return patch(ir,h,v,g,test);});
 }
 }

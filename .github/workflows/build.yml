@@ -31,7 +31,7 @@ jobs:
           Copy-Item F125Enhanced.ini build/Release/
       - uses: actions/upload-artifact@v4
         with:
-          name: F125Enhanced-v0.4.8-experimental
+          name: F125Enhanced-v0.4.9-experimental
           path: |
             build/Release/F125Enhanced.addon64
             build/Release/F125Enhanced.ini

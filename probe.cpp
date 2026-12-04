@@ -83,9 +83,25 @@ static std::atomic<unsigned> swaps{0};
 static std::unordered_set<uint64_t> logged_binds;
 static std::atomic<bool> soft_rejection{false};
 static std::unordered_map<uint64_t,std::array<pipeline,28>> soft_clones;
-struct light_set { int kind=-1; uint64_t hash=0; std::array<pipeline,35> variants{}; };
+struct light_set { int kind=-1; uint64_t hash=0; std::array<pipeline,35> variants{}; pipeline test{}; };
 static std::unordered_map<uint64_t,light_set> light_clones;
 static std::unordered_set<uint64_t> light_logged;
+struct light_record { pipeline original{},bound{}; pipeline_stage stages{}; int v=-1,g=-1;bool test=false; };
+struct light_record_pair { light_record ps{},cs{}; };
+static std::unordered_map<command_list*,light_record_pair> light_recorded;
+static std::array<std::atomic<unsigned>,lighting::Count> light_calls{},light_modified_calls{};
+static void log_lighting_ui(const char *reason){
+    std::lock_guard<std::mutex> lock(guard);
+    if(!logfile)return;
+    fprintf(logfile,"Lighting UI %s grade=%d test=%d",reason,lighting::grade.load(),lighting::bloom_test.load()?1:0);
+    for(int i=0;i<lighting::Count;++i)fprintf(logfile," %s=%d",lighting::keys[i],lighting::steps[lighting::values[i].load()]);
+    fprintf(logfile,"\n");fflush(logfile);
+}
+static pipeline select_light(const light_set &s,int &v,int &g,bool &test){
+    v=lighting::values[s.kind].load();g=s.kind==lighting::Bloom?lighting::grade.load():0;
+    test=s.kind==lighting::Bloom&&lighting::bloom_test.load();
+    return test?s.test:s.variants[g*7+v];
+}
 static void poll_controls() {
     auto now=GetTickCount64(); auto last=last_poll.load();
     if(now-last<250 || !last_poll.compare_exchange_strong(last,now)) return;
@@ -99,6 +115,7 @@ static void poll_controls() {
     soft_rejection.store(GetPrivateProfileIntA("MotionBlur","SoftRejection",0,".\\F125Enhanced.ini")!=0);
     sharpening.store((fps_limiter::clamp(GetPrivateProfileIntA("ImageQuality","Sharpening",0,".\\F125Enhanced.ini"),0,100)+5)/10);
     lighting::load();
+    log_lighting_ui("startup");
     fps_limiter::load();
 }
 static void overlay(effect_runtime *) {
@@ -137,23 +154,27 @@ static void overlay(effect_runtime *) {
     ImGui::Separator();
     ImGui::TextUnformatted("Lighting and colour (experimental)");
     int g=lighting::grade.load();
-    if(ImGui::Combo("Apply visual preset",&g,lighting::grade_names))lighting::apply_preset(g);
+    if(ImGui::Combo("Apply visual preset",&g,lighting::grade_names)){lighting::apply_preset(g);log_lighting_ui("preset");}
     g=lighting::grade.load();
-    if(ImGui::Combo("Colour grade",&g,lighting::grade_names)){lighting::grade.store(g);lighting::save();}
+    if(ImGui::Combo("Colour grade",&g,lighting::grade_names)){lighting::grade.store(g);lighting::save();log_lighting_ui("grade");}
     for(int i=0;i<lighting::Count;++i){
         int v=lighting::values[i].load();
-        char fmt[16];snprintf(fmt,sizeof(fmt),"%d%%%%",lighting::steps[v]);
-        if(ImGui::SliderInt(lighting::names[i],&v,(i==lighting::Radius||i==lighting::Threshold)?1:0,6,fmt)){
-            lighting::values[i].store(v);lighting::save();
+        ImGui::PushID(i);
+        ImGui::TextUnformatted(lighting::names[i]);
+        if(ImGui::SliderInt("##lighting_value",&v,(i==lighting::Radius||i==lighting::Threshold)?1:0,6,"",ImGuiSliderFlags_NoRoundToFormat)){
+            lighting::values[i].store(v);lighting::save();log_lighting_ui(lighting::keys[i]);
         }
+        ImGui::SameLine();ImGui::Text("%d%%",lighting::steps[v]);ImGui::PopID();
     }
+    bool test=lighting::bloom_test.load();
+    if(ImGui::Checkbox("Diagnostic bloom boost (800%)",&test)){lighting::bloom_test.store(test);log_lighting_ui("bloom_test");}
     if(ImGui::CollapsingHeader("Lighting diagnostics")){
         for(int i=0;i<lighting::Count;++i){
             unsigned seen=light_seen[i].load();int state=light_state[i].load();
-            ImGui::Text("%s: %s | binds %u",lighting::names[i],!seen?"not seen":state==2?"replacement bound":state==1?"native/default":"replacement unavailable",seen);
+            ImGui::Text("%s: %s | binds %u | calls %u / modified %u",lighting::names[i],!seen?"not seen":state==2?"replacement bound":state==1?"native/default":"replacement unavailable",seen,light_calls[i].load(),light_modified_calls[i].load());
         }
     }
-    if(ImGui::Button("Reset lighting to native"))lighting::apply_preset(0);
+    if(ImGui::Button("Reset lighting to native")){lighting::bloom_test.store(false);lighting::apply_preset(0);log_lighting_ui("reset");}
     fps_limiter::overlay();
 }
 static uint64_t hash(const void *p,size_t n) {
@@ -227,11 +248,16 @@ static void on_pipeline(device *dev,pipeline_layout layout,uint32_t count,const 
                 shader_desc shader=d;shader.code=bytes->GetBufferPointer();shader.code_size=bytes->GetBufferSize();shader.entry_point=nullptr;copy[i].data=&shader;
                 if(!dev->create_pipeline(layout,count,copy.data(),&ls.variants[g*7+v]))ls.variants[g*7+v]={};
             }
+            if(lk==lighting::Bloom){
+                auto bytes=lighting::build(d.code,d.code_size,h,6,0,true);
+                if(bytes){shader_desc shader=d;shader.code=bytes->GetBufferPointer();shader.code_size=bytes->GetBufferSize();shader.entry_point=nullptr;copy[i].data=&shader;
+                if(!dev->create_pipeline(layout,count,copy.data(),&ls.test))ls.test={};}
+            }
             internal=false;
             std::lock_guard<std::mutex> lock(guard);
             int ok=0;for(auto x:ls.variants)if(x.handle)++ok;
             light_clones[p.handle]=ls;
-            if(logfile){fprintf(logfile,"Lighting %016llx kind=%d clones=%d\n",(unsigned long long)h,lk,ok);fflush(logfile);}
+            if(logfile){fprintf(logfile,"Lighting %016llx kind=%d clones=%d diagnostic=%d\n",(unsigned long long)h,lk,ok,ls.test.handle!=0);fflush(logfile);}
             continue;
         }
         if(subs[i].type!=pipeline_subobject_type::pixel_shader || !is_mb(h))continue;
@@ -311,12 +337,12 @@ static void on_pipeline(device *dev,pipeline_layout layout,uint32_t count,const 
 }
 static void on_destroy_pipeline(device *dev,pipeline p) {
     if(internal) return;
-    std::array<pipeline,35> lights{};std::array<pipeline,28> soft{};std::array<pipeline,10> sharp{};
+    pipeline light_test{};std::array<pipeline,35> lights{};std::array<pipeline,28> soft{};std::array<pipeline,10> sharp{};
     {std::lock_guard<std::mutex> g(guard);
     auto sh=sharpen_clones.find(p.handle);if(sh!=sharpen_clones.end()){sharp=sh->second.variants;sharpen_clones.erase(sh);}
-    auto l=light_clones.find(p.handle);if(l!=light_clones.end()){lights=l->second.variants;light_clones.erase(l);}
+    auto l=light_clones.find(p.handle);if(l!=light_clones.end()){lights=l->second.variants;light_test=l->second.test;light_clones.erase(l);}
     auto s=soft_clones.find(p.handle);if(s!=soft_clones.end()){soft=s->second;soft_clones.erase(s);}}
-    internal=true;for(auto x:sharp)if(x.handle)dev->destroy_pipeline(x);for(auto x:lights)if(x.handle)dev->destroy_pipeline(x);for(auto x:soft)if(x.handle)dev->destroy_pipeline(x);internal=false;
+    internal=true;for(auto x:sharp)if(x.handle)dev->destroy_pipeline(x);for(auto x:lights)if(x.handle)dev->destroy_pipeline(x);if(light_test.handle)dev->destroy_pipeline(light_test);for(auto x:soft)if(x.handle)dev->destroy_pipeline(x);internal=false;
     std::array<pipeline,7> replacement{}, native{}, thin{};
     std::array<pipeline,28> high{};
     { std::lock_guard<std::mutex> g(guard); auto hi=quality_clones.find(p.handle); if(hi!=quality_clones.end()){high=hi->second;quality_clones.erase(hi);} mb_pipelines.erase(p.handle); auto ti=thin_clones.find(p.handle);if(ti!=thin_clones.end()){thin=ti->second;thin_clones.erase(ti);} auto i=clones.find(p.handle); if(i!=clones.end()){replacement=i->second;clones.erase(i);} auto n=native_clones.find(p.handle); if(n!=native_clones.end()){native=n->second;native_clones.erase(n);} }
@@ -331,17 +357,27 @@ static void on_bind(command_list *cl,pipeline_stage stages,pipeline p) {
         uint64_t key=it->second.hash^(uint64_t(v+1)<<56);
         if(logfile&&sharpen_logged.insert(key).second){fprintf(logfile,"Custom sharpen bind %016llx value=%d replacement=%d\n",(unsigned long long)it->second.hash,v*10,sharp.handle!=0);fflush(logfile);}
     }}
-    if(is_sharp){if(sharp.handle){internal=true;cl->bind_pipeline(stages,sharp);internal=false;}return;}
+    if(is_sharp){{std::lock_guard<std::mutex> g(guard);auto i=light_recorded.find(cl);if(i!=light_recorded.end()){i->second.cs={};if(!i->second.ps.original.handle)light_recorded.erase(i);}}if(sharp.handle){internal=true;cl->bind_pipeline(stages,sharp);internal=false;}return;}
     pipeline light{};bool is_light=false;
     {std::lock_guard<std::mutex> g(guard);
     auto it=light_clones.find(p.handle);
+    auto mask=static_cast<uint32_t>(stages);
+    bool ps=(mask&static_cast<uint32_t>(pipeline_stage::pixel_shader))!=0;
+    bool cs=(mask&static_cast<uint32_t>(pipeline_stage::compute_shader))!=0;
+    auto prior=light_recorded.find(cl);
+    if(prior!=light_recorded.end()){
+        if(ps)prior->second.ps={};
+        if(cs)prior->second.cs={};
+        if(!prior->second.ps.original.handle&&!prior->second.cs.original.handle)light_recorded.erase(prior);
+    }
     if(it!=light_clones.end()){
-        is_light=true;auto &s=it->second;int v=lighting::values[s.kind].load(),gidx=s.kind==lighting::Bloom?lighting::grade.load():0;
-        light=s.variants[gidx*7+v];
+        is_light=true;auto &s=it->second;int v,gidx;bool test;
+        light=select_light(s,v,gidx,test);
         light_seen[s.kind].fetch_add(1,std::memory_order_relaxed);
-        light_state[s.kind].store(light.handle?2:(v==lighting::neutral&&gidx==0?1:0),std::memory_order_relaxed);
-        uint64_t key=s.hash^(uint64_t(gidx*7+v+1)<<56);
-        if(logfile&&light_logged.insert(key).second){fprintf(logfile,"Lighting bind %016llx value=%d grade=%d replacement=%d\n",(unsigned long long)s.hash,lighting::steps[v],gidx,light.handle!=0);fflush(logfile);}
+        light_state[s.kind].store(light.handle?2:(!test&&v==lighting::neutral&&gidx==0?1:0),std::memory_order_relaxed);
+        if(ps||cs){auto &rec=light_recorded[cl];light_record item{p,light,stages,v,gidx,test};if(ps)rec.ps=item;if(cs)rec.cs=item;}
+        uint64_t key=s.hash^(uint64_t(gidx*7+v+1+(test?64:0))<<56);
+        if(logfile&&light_logged.insert(key).second){fprintf(logfile,"Lighting bind %016llx value=%d grade=%d test=%d replacement=%d\n",(unsigned long long)s.hash,lighting::steps[v],gidx,test?1:0,light.handle!=0);fflush(logfile);}
     }}
     if(is_light){if(light.handle){internal=true;cl->bind_pipeline(stages,light);internal=false;}return;}
     if(!(static_cast<uint32_t>(stages)&static_cast<uint32_t>(pipeline_stage::pixel_shader)))return;
@@ -378,7 +414,42 @@ static void on_bind(command_list *cl,pipeline_stage stages,pipeline p) {
         }
     }
 }
-static void on_reset(command_list *cl) { fps_limiter::reset(cl); std::lock_guard<std::mutex> g(guard); mb_bound.erase(cl); }
+// Record submitted draw/dispatch commands, not GPU completion. Re-evaluate
+// a previously bound lighting PSO if UI changed since the bind.
+static void light_call(command_list *cl,bool compute){
+    if(internal)return;
+    pipeline target{};pipeline_stage stages{};bool rebind=false;
+    {
+        std::lock_guard<std::mutex> lock(guard);
+        auto i=light_recorded.find(cl);if(i==light_recorded.end())return;
+        auto &r=compute?i->second.cs:i->second.ps;
+        if(!r.original.handle)return;
+        auto it=light_clones.find(r.original.handle);if(it==light_clones.end())return;
+        auto &s=it->second;int v,g;bool test;
+        auto chosen=select_light(s,v,g,test);
+        if(r.v!=v||r.g!=g||r.test!=test||r.bound.handle!=chosen.handle){
+            target=chosen.handle?chosen:r.original;stages=r.stages;rebind=true;
+            r.bound=chosen;r.v=v;r.g=g;r.test=test;
+            if(logfile){fprintf(logfile,"Lighting reselect %016llx value=%d grade=%d test=%d replacement=%d\n",(unsigned long long)s.hash,lighting::steps[v],g,test?1:0,chosen.handle!=0);fflush(logfile);}
+        }
+        light_state[s.kind].store(chosen.handle?2:(!test&&v==lighting::neutral&&g==0?1:0),std::memory_order_relaxed);
+        unsigned n=light_calls[s.kind].fetch_add(1,std::memory_order_relaxed);
+        unsigned m=chosen.handle?light_modified_calls[s.kind].fetch_add(1,std::memory_order_relaxed):0;
+        if(logfile&&(!n||(chosen.handle&&!m))){
+            fprintf(logfile,"Lighting command %016llx type=%s value=%d grade=%d test=%d replacement=%d\n",(unsigned long long)s.hash,compute?"dispatch":"draw",lighting::steps[v],g,test?1:0,chosen.handle!=0);fflush(logfile);
+        }
+    }
+    if(rebind){internal=true;cl->bind_pipeline(stages,target);internal=false;}
+}
+static bool light_draw(command_list *cl,uint32_t,uint32_t,uint32_t,uint32_t){light_call(cl,false);return false;}
+static bool light_indexed(command_list *cl,uint32_t,uint32_t,uint32_t,int32_t,uint32_t){light_call(cl,false);return false;}
+static bool light_dispatch(command_list *cl,uint32_t,uint32_t,uint32_t){light_call(cl,true);return false;}
+static bool light_indirect(command_list *cl,indirect_command t,resource,uint64_t,uint32_t,uint32_t){
+    if(t==indirect_command::dispatch)light_call(cl,true);
+    else if(t==indirect_command::draw||t==indirect_command::draw_indexed)light_call(cl,false);
+    return false;
+}
+static void on_reset(command_list *cl) { fps_limiter::reset(cl); std::lock_guard<std::mutex> g(guard); mb_bound.erase(cl);light_recorded.erase(cl); }
 static void on_layout(device *dev,uint32_t n,const pipeline_layout_param *p,pipeline_layout layout) {
     if(dev->get_api()!=device_api::d3d12) return;
     std::lock_guard<std::mutex> g(guard); if(!logfile) return;
@@ -400,13 +471,13 @@ static void on_layout(device *dev,uint32_t n,const pipeline_layout_param *p,pipe
 static void binding(command_list *cl,pipeline_layout l,uint32_t param,const char *kind,uint32_t first,uint32_t count) {
     if(cl->get_device()->get_api()!=device_api::d3d12) return;
     std::lock_guard<std::mutex> g(guard);
-    if(!logfile || binding_lines>=2000 || (!mb_layouts.count(l.handle) && !mb_bound.count(cl))) return;
+    if(!logfile || binding_lines>=128 || (!mb_layouts.count(l.handle) && !mb_bound.count(cl))) return;
     ++binding_lines; fprintf(logfile,"MB binding %s layout=%016llx param=%u first=%u count=%u\n",kind,(unsigned long long)l.handle,param,first,count); fflush(logfile);
 }
 static void on_constants(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,uint32_t first,uint32_t count,const void*) { binding(cl,l,param,"constants",first,count); }
 static void on_descriptors(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,const descriptor_table_update &u) { binding(cl,l,param,"push_descriptors",u.binding,u.count); }
 static void on_tables(command_list *cl,shader_stage,pipeline_layout l,uint32_t first,uint32_t count,const descriptor_table*,uint32_t,const uint32_t*) { binding(cl,l,first,"tables",first,count); }
-extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.8 experimental";
+extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.9 experimental";
 extern "C" __declspec(dllexport) const char *DESCRIPTION="Native CAS bypass and experimental Vector Motion Blur";
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime) {
     if(!reshade::register_addon(addon,runtime)) return false;
@@ -424,6 +495,10 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime) {
     reshade::register_event<reshade::addon_event::init_pipeline>(on_pipeline);
     reshade::register_event<reshade::addon_event::destroy_pipeline>(on_destroy_pipeline);
     reshade::register_event<reshade::addon_event::bind_pipeline>(on_bind);
+    reshade::register_event<reshade::addon_event::draw>(light_draw);
+    reshade::register_event<reshade::addon_event::draw_indexed>(light_indexed);
+    reshade::register_event<reshade::addon_event::dispatch>(light_dispatch);
+    reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(light_indirect);
     reshade::register_event<reshade::addon_event::reset_command_list>(on_reset);
     reshade::register_event<reshade::addon_event::destroy_command_list>(on_reset);
     reshade::register_event<reshade::addon_event::init_pipeline_layout>(on_layout);
@@ -445,6 +520,10 @@ extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon,HMODULE runtime)
     reshade::unregister_event<reshade::addon_event::init_pipeline_layout>(on_layout);
     reshade::unregister_event<reshade::addon_event::destroy_command_list>(on_reset);
     reshade::unregister_event<reshade::addon_event::reset_command_list>(on_reset);
+    reshade::unregister_event<reshade::addon_event::draw>(light_draw);
+    reshade::unregister_event<reshade::addon_event::draw_indexed>(light_indexed);
+    reshade::unregister_event<reshade::addon_event::dispatch>(light_dispatch);
+    reshade::unregister_event<reshade::addon_event::draw_or_dispatch_indirect>(light_indirect);
     reshade::unregister_event<reshade::addon_event::bind_pipeline>(on_bind);
     reshade::unregister_event<reshade::addon_event::destroy_pipeline>(on_destroy_pipeline);
     reshade::unregister_event<reshade::addon_event::init_pipeline>(on_pipeline);
