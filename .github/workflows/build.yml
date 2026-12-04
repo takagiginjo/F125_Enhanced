@@ -1,4 +1,4 @@
-name: Windows graphics probe
+name: Windows F125 Enhanced
 on: [workflow_dispatch, push]
 jobs:
   build:
@@ -8,11 +8,15 @@ jobs:
       - name: Fetch SDK
         run: git clone --depth 1 --branch v6.8.0 https://github.com/crosire/reshade.git sdk
       - name: Configure
-        run: cmake -S . -B build -A x64 -DRESHADE_INCLUDE=${{ github.workspace }}/sdk/include
+        shell: pwsh
+        run: |
+          $dxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter dxc.exe -Recurse | Where-Object { $_.Directory.Name -eq 'x64' } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$dxc) { throw 'Windows SDK dxc.exe not found' }
+          cmake -S . -B build -A x64 "-DRESHADE_INCLUDE=${{ github.workspace }}/sdk/include" "-DDXC_EXECUTABLE=$($dxc.FullName)"
       - name: Build
         run: cmake --build build --config Release
       - uses: actions/upload-artifact@v4
         with:
-          name: F1GraphicsProbe
-          path: build/Release/F1GraphicsProbe.addon64
+          name: F125Enhanced-v0.3-preview
+          path: build/Release/F125Enhanced.addon64
           if-no-files-found: error
