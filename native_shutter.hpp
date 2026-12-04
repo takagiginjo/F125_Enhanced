@@ -34,7 +34,7 @@ inline bool patch(std::string &ir,uint64_t hash,int preset,int quality=0) {
         const char *target=quality==16?"1.700000e+01":quality==32?"3.300000e+01":quality==64?"6.500000e+01":nullptr;
         if(!target) return false;
         if(!replace_once(ir,"%269 = call float @dx.op.binary.f32(i32 36, float %268, float "+cap+")",
-            "%269 = call float @dx.op.binary.f32(i32 36, float %268, float "+target+")")) return false;
+            std::string("%269 = call float @dx.op.binary.f32(i32 36, float %268, float ")+target+")")) return false;
         // Increase sampling density while leaving the UV span and weighted accumulation untouched.
         // The stock pixel-length bound is retained at zero and short motion.
         if(!replace_once(ir,"%268 = call float @dx.op.binary.f32(i32 35, float %267, float 1.000000e+00)",
