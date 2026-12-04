@@ -9,6 +9,26 @@
 #include <unordered_set>
 #include "cas_resize.h"
 #include "cas_copy.h"
+#include "sharp_resize_10.h"
+#include "sharp_resize_20.h"
+#include "sharp_resize_30.h"
+#include "sharp_resize_40.h"
+#include "sharp_resize_50.h"
+#include "sharp_resize_60.h"
+#include "sharp_resize_70.h"
+#include "sharp_resize_80.h"
+#include "sharp_resize_90.h"
+#include "sharp_resize_100.h"
+#include "sharp_copy_10.h"
+#include "sharp_copy_20.h"
+#include "sharp_copy_30.h"
+#include "sharp_copy_40.h"
+#include "sharp_copy_50.h"
+#include "sharp_copy_60.h"
+#include "sharp_copy_70.h"
+#include "sharp_copy_80.h"
+#include "sharp_copy_90.h"
+#include "sharp_copy_100.h"
 #include <array>
 #include <vector>
 #include <atomic>
@@ -34,6 +54,13 @@ static std::unordered_set<uint64_t> mb_layouts;
 static unsigned binding_lines=0;
 static constexpr int steps[]={0,25,50,75,100,150,200};
 struct blob { const void *data; size_t size; };
+static const blob sharpen_variants[2][10]={{{sharp_resize_10,sizeof(sharp_resize_10)},{sharp_resize_20,sizeof(sharp_resize_20)},{sharp_resize_30,sizeof(sharp_resize_30)},{sharp_resize_40,sizeof(sharp_resize_40)},{sharp_resize_50,sizeof(sharp_resize_50)},{sharp_resize_60,sizeof(sharp_resize_60)},{sharp_resize_70,sizeof(sharp_resize_70)},{sharp_resize_80,sizeof(sharp_resize_80)},{sharp_resize_90,sizeof(sharp_resize_90)},{sharp_resize_100,sizeof(sharp_resize_100)}},{{sharp_copy_10,sizeof(sharp_copy_10)},{sharp_copy_20,sizeof(sharp_copy_20)},{sharp_copy_30,sizeof(sharp_copy_30)},{sharp_copy_40,sizeof(sharp_copy_40)},{sharp_copy_50,sizeof(sharp_copy_50)},{sharp_copy_60,sizeof(sharp_copy_60)},{sharp_copy_70,sizeof(sharp_copy_70)},{sharp_copy_80,sizeof(sharp_copy_80)},{sharp_copy_90,sizeof(sharp_copy_90)},{sharp_copy_100,sizeof(sharp_copy_100)}}};
+static std::atomic<int> sharpening{0};
+struct sharpen_set {std::array<pipeline,10> variants{};uint64_t hash=0;};
+static std::unordered_map<uint64_t,sharpen_set> sharpen_clones;
+static std::unordered_set<uint64_t> sharpen_logged;
+static std::array<std::atomic<unsigned>,lighting::Count> light_seen{};
+static std::array<std::atomic<int>,lighting::Count> light_state{};
 static const blob variants[] = {{mb_0,sizeof(mb_0)},{mb_25,sizeof(mb_25)},{mb_50,sizeof(mb_50)},{mb_75,sizeof(mb_75)},{mb_100,sizeof(mb_100)},{mb_150,sizeof(mb_150)},{mb_200,sizeof(mb_200)}};
 static std::unordered_map<uint64_t,std::array<pipeline,7>> clones;
 static std::unordered_map<uint64_t,std::array<pipeline,7>> native_clones;
@@ -61,6 +88,7 @@ static void poll_controls() {
     int q=GetPrivateProfileIntA("MotionBlur","Samples",32,".\\F125Enhanced.ini");
     quality.store(q==16?1:q==64?3:q==0?0:2);
     soft_rejection.store(GetPrivateProfileIntA("MotionBlur","SoftRejection",0,".\\F125Enhanced.ini")!=0);
+    sharpening.store((fps_limiter::clamp(GetPrivateProfileIntA("ImageQuality","Sharpening",0,".\\F125Enhanced.ini"),0,100)+5)/10);
     lighting::load();
     fps_limiter::load();
 }
@@ -77,7 +105,14 @@ static void overlay(effect_runtime *) {
         soft_rejection.store(soft);
         WritePrivateProfileStringA("MotionBlur","SoftRejection",soft?"1":"0",".\\F125Enhanced.ini");
     }
-    ImGui::TextUnformatted("Native CAS removal: enabled");
+    ImGui::TextUnformatted("Native CAS: disabled");
+    int sharp=sharpening.load();
+    char sharp_fmt[16];snprintf(sharp_fmt,sizeof(sharp_fmt),"%d%%%%",sharp*10);
+    if(ImGui::SliderInt("Custom sharpening",&sharp,0,10,sharp_fmt)){
+        sharpening.store(sharp);
+        char s[16];snprintf(s,sizeof(s),"%d",sharp*10);
+        WritePrivateProfileStringA("ImageQuality","Sharpening",s,".\\F125Enhanced.ini");
+    }
     if(ImGui::Button("Restore defaults")) {mode=0;preset=2;q=2;changed=true;}
     if(changed) {
         selected.store(mode?preset:preset+7);
@@ -101,6 +136,12 @@ static void overlay(effect_runtime *) {
         char fmt[16];snprintf(fmt,sizeof(fmt),"%d%%%%",lighting::steps[v]);
         if(ImGui::SliderInt(lighting::names[i],&v,(i==lighting::Radius||i==lighting::Threshold)?1:0,6,fmt)){
             lighting::values[i].store(v);lighting::save();
+        }
+    }
+    if(ImGui::CollapsingHeader("Lighting diagnostics")){
+        for(int i=0;i<lighting::Count;++i){
+            unsigned seen=light_seen[i].load();int state=light_state[i].load();
+            ImGui::Text("%s: %s | binds %u",lighting::names[i],!seen?"not seen":state==2?"replacement bound":state==1?"native/default":"replacement unavailable",seen);
         }
     }
     if(ImGui::Button("Reset lighting to native"))lighting::apply_preset(0);
@@ -145,6 +186,26 @@ static void on_pipeline(device *dev,pipeline_layout layout,uint32_t count,const 
         const auto &d=*static_cast<const shader_desc*>(subs[i].data);
         if(!d.code || !d.code_size) continue;
         auto h=hash(d.code,d.code_size);
+        int sk=-1;
+        if(subs[i].type==pipeline_subobject_type::compute_shader){
+            if(h==0xb93bd84c1d322569ull||h==0xcb91b47c928b2113ull||h==hash(cas_resize,sizeof(cas_resize)))sk=0;
+            else if(h==0xe60aef3ca52bef61ull||h==hash(cas_copy,sizeof(cas_copy)))sk=1;
+        }
+        if(sk>=0){
+            sharpen_set ss;ss.hash=h;
+            std::vector<pipeline_subobject> copy(subs,subs+count);
+            internal=true;
+            for(int j=0;j<10;++j){
+                auto &bytes=sharpen_variants[sk][j];shader_desc shader=d;
+                shader.code=bytes.data;shader.code_size=bytes.size;shader.entry_point=nullptr;copy[i].data=&shader;
+                if(!dev->create_pipeline(layout,count,copy.data(),&ss.variants[j]))ss.variants[j]={};
+            }
+            internal=false;
+            std::lock_guard<std::mutex> lock(guard);
+            sharpen_clones[p.handle]=ss;
+            if(logfile){fprintf(logfile,"Custom sharpen %016llx variants:",(unsigned long long)h);for(auto x:ss.variants)fprintf(logfile," %d",x.handle!=0);fprintf(logfile,"\n");fflush(logfile);}
+            continue;
+        }
         const int lk=lighting::kind(h);
         if(lk>=0){
             light_set ls;ls.kind=lk;ls.hash=h;
@@ -237,11 +298,12 @@ static void on_pipeline(device *dev,pipeline_layout layout,uint32_t count,const 
 }
 static void on_destroy_pipeline(device *dev,pipeline p) {
     if(internal) return;
-    std::array<pipeline,35> lights{};std::array<pipeline,28> soft{};
+    std::array<pipeline,35> lights{};std::array<pipeline,28> soft{};std::array<pipeline,10> sharp{};
     {std::lock_guard<std::mutex> g(guard);
+    auto sh=sharpen_clones.find(p.handle);if(sh!=sharpen_clones.end()){sharp=sh->second.variants;sharpen_clones.erase(sh);}
     auto l=light_clones.find(p.handle);if(l!=light_clones.end()){lights=l->second.variants;light_clones.erase(l);}
     auto s=soft_clones.find(p.handle);if(s!=soft_clones.end()){soft=s->second;soft_clones.erase(s);}}
-    internal=true;for(auto x:lights)if(x.handle)dev->destroy_pipeline(x);for(auto x:soft)if(x.handle)dev->destroy_pipeline(x);internal=false;
+    internal=true;for(auto x:sharp)if(x.handle)dev->destroy_pipeline(x);for(auto x:lights)if(x.handle)dev->destroy_pipeline(x);for(auto x:soft)if(x.handle)dev->destroy_pipeline(x);internal=false;
     std::array<pipeline,7> replacement{}, native{};
     std::array<pipeline,28> high{};
     { std::lock_guard<std::mutex> g(guard); auto hi=quality_clones.find(p.handle); if(hi!=quality_clones.end()){high=hi->second;quality_clones.erase(hi);} mb_pipelines.erase(p.handle); auto i=clones.find(p.handle); if(i!=clones.end()){replacement=i->second;clones.erase(i);} auto n=native_clones.find(p.handle); if(n!=native_clones.end()){native=n->second;native_clones.erase(n);} }
@@ -249,12 +311,22 @@ static void on_destroy_pipeline(device *dev,pipeline p) {
 }
 static void on_bind(command_list *cl,pipeline_stage stages,pipeline p) {
     if(internal || cl->get_device()->get_api()!=device_api::d3d12)return;
+    pipeline sharp{};bool is_sharp=false;
+    {std::lock_guard<std::mutex> g(guard);auto it=sharpen_clones.find(p.handle);
+    if(it!=sharpen_clones.end()){
+        is_sharp=true;int v=sharpening.load();if(v>0)sharp=it->second.variants[v-1];
+        uint64_t key=it->second.hash^(uint64_t(v+1)<<56);
+        if(logfile&&sharpen_logged.insert(key).second){fprintf(logfile,"Custom sharpen bind %016llx value=%d replacement=%d\n",(unsigned long long)it->second.hash,v*10,sharp.handle!=0);fflush(logfile);}
+    }}
+    if(is_sharp){if(sharp.handle){internal=true;cl->bind_pipeline(stages,sharp);internal=false;}return;}
     pipeline light{};bool is_light=false;
     {std::lock_guard<std::mutex> g(guard);
     auto it=light_clones.find(p.handle);
     if(it!=light_clones.end()){
         is_light=true;auto &s=it->second;int v=lighting::values[s.kind].load(),gidx=s.kind==lighting::Bloom?lighting::grade.load():0;
         light=s.variants[gidx*7+v];
+        light_seen[s.kind].fetch_add(1,std::memory_order_relaxed);
+        light_state[s.kind].store(light.handle?2:(v==lighting::neutral&&gidx==0?1:0),std::memory_order_relaxed);
         uint64_t key=s.hash^(uint64_t(gidx*7+v+1)<<56);
         if(logfile&&light_logged.insert(key).second){fprintf(logfile,"Lighting bind %016llx value=%d grade=%d replacement=%d\n",(unsigned long long)s.hash,lighting::steps[v],gidx,light.handle!=0);fflush(logfile);}
     }}
@@ -319,7 +391,7 @@ static void binding(command_list *cl,pipeline_layout l,uint32_t param,const char
 static void on_constants(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,uint32_t first,uint32_t count,const void*) { binding(cl,l,param,"constants",first,count); }
 static void on_descriptors(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,const descriptor_table_update &u) { binding(cl,l,param,"push_descriptors",u.binding,u.count); }
 static void on_tables(command_list *cl,shader_stage,pipeline_layout l,uint32_t first,uint32_t count,const descriptor_table*,uint32_t,const uint32_t*) { binding(cl,l,first,"tables",first,count); }
-extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.6 experimental";
+extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.7 experimental";
 extern "C" __declspec(dllexport) const char *DESCRIPTION="Native CAS bypass and experimental Vector Motion Blur";
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime) {
     if(!reshade::register_addon(addon,runtime)) return false;
