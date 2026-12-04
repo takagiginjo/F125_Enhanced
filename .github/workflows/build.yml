@@ -15,8 +15,23 @@ jobs:
           cmake -S . -B build -A x64 "-DRESHADE_INCLUDE=${{ github.workspace }}/sdk/include" "-DDXC_EXECUTABLE=$($dxc.FullName)"
       - name: Build
         run: cmake --build build --config Release
+      - name: Package native shutter runtime
+        shell: pwsh
+        run: |
+          $dxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter dxc.exe -Recurse | Where-Object { $_.Directory.Name -eq 'x64' } | Sort-Object FullName -Descending | Select-Object -First 1
+          $dest = 'build/Release/F125DXC'
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          foreach ($dll in @('dxcompiler.dll','dxil.dll')) {
+            $source = Join-Path $dxc.Directory.FullName $dll
+            if (!(Test-Path $source)) { throw "DXC runtime missing: $source" }
+            Copy-Item $source $dest
+          }
+          Copy-Item F125Enhanced.ini build/Release/
       - uses: actions/upload-artifact@v4
         with:
-          name: F125Enhanced-v0.4-experimental
-          path: build/Release/F125Enhanced.addon64
+          name: F125Enhanced-v0.4.1-experimental
+          path: |
+            build/Release/F125Enhanced.addon64
+            build/Release/F125Enhanced.ini
+            build/Release/F125DXC/
           if-no-files-found: error

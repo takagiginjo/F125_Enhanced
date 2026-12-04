@@ -11,6 +11,7 @@
 #include <vector>
 #include <atomic>
 #include <cstdlib>
+#include "native_shutter.hpp"
 #include "mb_0.h"
 #include "mb_25.h"
 #include "mb_50.h"
@@ -30,6 +31,7 @@ static constexpr int steps[]={0,25,50,75,100,150,200};
 struct blob { const void *data; size_t size; };
 static const blob variants[] = {{mb_0,sizeof(mb_0)},{mb_25,sizeof(mb_25)},{mb_50,sizeof(mb_50)},{mb_75,sizeof(mb_75)},{mb_100,sizeof(mb_100)},{mb_150,sizeof(mb_150)},{mb_200,sizeof(mb_200)}};
 static std::unordered_map<uint64_t,std::array<pipeline,7>> clones;
+static std::unordered_map<uint64_t,std::array<pipeline,7>> native_clones;
 static thread_local bool internal=false;
 static std::atomic<int> selected{2};
 static std::atomic<unsigned long long> last_poll{0};
@@ -41,7 +43,7 @@ static void poll_controls() {
     int value=GetPrivateProfileIntA("MotionBlur","ShutterSpeed",50,".\\F125Enhanced.ini");
     value = value < 0 ? 0 : (value > 200 ? 200 : value);
     int index=0; for(int i=1;i<7;++i) if(std::abs(value-steps[i])<std::abs(value-steps[index])) index=i;
-    selected.store(mode?index:-1);
+    selected.store(mode?index:index+7);
 }
 static uint64_t hash(const void *p,size_t n) {
     uint64_t h=14695981039346656037ull; auto b=static_cast<const unsigned char*>(p);
@@ -82,7 +84,7 @@ static void on_pipeline(device *dev,pipeline_layout layout,uint32_t count,const 
         const auto &d=*static_cast<const shader_desc*>(subs[i].data);
         if(!d.code || !d.code_size) continue;
         auto h=hash(d.code,d.code_size); if(!is_mb(h)) continue;
-        std::array<pipeline,7> replacement{};
+        std::array<pipeline,7> replacement{}, native{};
         if(h==0x0fb42390d3d14167ull || h==0x801bc1458756ac41ull) {
             std::vector<pipeline_subobject> copy(subs,subs+count);
             internal=true;
@@ -93,27 +95,47 @@ static void on_pipeline(device *dev,pipeline_layout layout,uint32_t count,const 
             }
             internal=false;
         }
+        if(h==0x764433b9fd3fb161ull || h==0x729704b01104a696ull || h==0xcbff463571d9a97aull) {
+            std::vector<pipeline_subobject> copy(subs,subs+count);
+            internal=true;
+            for(int j=0;j<7;++j) {
+                if(steps[j]==50) continue;
+                auto bytes=native_shutter::build(d.code,d.code_size,h,steps[j]);
+                if(!bytes) continue;
+                shader_desc shader=d; shader.code=bytes->GetBufferPointer(); shader.code_size=bytes->GetBufferSize(); shader.entry_point=nullptr;
+                copy[i].data=&shader;
+                if(!dev->create_pipeline(layout,count,copy.data(),&native[j])) native[j]={};
+            }
+            internal=false;
+        }
         std::lock_guard<std::mutex> g(guard);
         mb_pipelines[p.handle]=h; mb_layouts.insert(layout.handle);
+        for(auto q:native) if(q.handle) { native_clones[p.handle]=native; break; }
+        if(logfile && (h==0x764433b9fd3fb161ull || h==0x729704b01104a696ull || h==0xcbff463571d9a97aull)) {
+            fprintf(logfile,"Native shutter %016llx clones (50=original):",(unsigned long long)h);
+            for(auto q:native) fprintf(logfile," %d",q.handle!=0);
+            fprintf(logfile,"\n"); fflush(logfile);
+        }
         for(auto q:replacement) if(q.handle) { clones[p.handle]=replacement; break; }
         if(logfile) { fprintf(logfile,"MB pipeline %016llx layout=%016llx clones:",(unsigned long long)h,(unsigned long long)layout.handle); for(auto q:replacement) fprintf(logfile," %d",q.handle!=0); fprintf(logfile,"\n"); fflush(logfile); }
     }
 }
 static void on_destroy_pipeline(device *dev,pipeline p) {
     if(internal) return;
-    std::array<pipeline,7> replacement{};
-    { std::lock_guard<std::mutex> g(guard); mb_pipelines.erase(p.handle); auto i=clones.find(p.handle); if(i!=clones.end()){replacement=i->second;clones.erase(i);} }
-    internal=true; for(auto q:replacement) if(q.handle) dev->destroy_pipeline(q); internal=false;
+    std::array<pipeline,7> replacement{}, native{};
+    { std::lock_guard<std::mutex> g(guard); mb_pipelines.erase(p.handle); auto i=clones.find(p.handle); if(i!=clones.end()){replacement=i->second;clones.erase(i);} auto n=native_clones.find(p.handle); if(n!=native_clones.end()){native=n->second;native_clones.erase(n);} }
+    internal=true; for(auto q:replacement) if(q.handle) dev->destroy_pipeline(q); for(auto q:native) if(q.handle) dev->destroy_pipeline(q); internal=false;
 }
 static void on_bind(command_list *cl,pipeline_stage stages,pipeline p) {
     if(internal || cl->get_device()->get_api()!=device_api::d3d12 || !(static_cast<uint32_t>(stages)&static_cast<uint32_t>(pipeline_stage::pixel_shader))) return;
     poll_controls(); pipeline replacement{}; int index=selected.load();
     { std::lock_guard<std::mutex> g(guard); auto i=mb_pipelines.find(p.handle);
       if(i==mb_pipelines.end()) mb_bound.erase(cl); else mb_bound[cl]=i->second;
-      auto j=clones.find(p.handle); if(index>=0 && j!=clones.end()) replacement=j->second[index]; }
+      if(index<7) { auto j=clones.find(p.handle); if(j!=clones.end()) replacement=j->second[index]; }
+      else { auto j=native_clones.find(p.handle); if(j!=native_clones.end()) replacement=j->second[index-7]; } }
     if(replacement.handle) {
         internal=true; cl->bind_pipeline(stages,replacement); internal=false;
-        if(swaps.fetch_add(1)<24) { std::lock_guard<std::mutex> g(guard); if(logfile){fprintf(logfile,"Vector MB bound shutter=%d\n",steps[index]);fflush(logfile);} }
+        if(swaps.fetch_add(1)<24) { std::lock_guard<std::mutex> g(guard); if(logfile){fprintf(logfile,"%s MB bound shutter=%d\n",index<7?"Vector":"Original",steps[index%7]);fflush(logfile);} }
     }
 }
 static void on_reset(command_list *cl) { std::lock_guard<std::mutex> g(guard); mb_bound.erase(cl); }
@@ -144,11 +166,13 @@ static void binding(command_list *cl,pipeline_layout l,uint32_t param,const char
 static void on_constants(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,uint32_t first,uint32_t count,const void*) { binding(cl,l,param,"constants",first,count); }
 static void on_descriptors(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,const descriptor_table_update &u) { binding(cl,l,param,"push_descriptors",u.binding,u.count); }
 static void on_tables(command_list *cl,shader_stage,pipeline_layout l,uint32_t first,uint32_t count,const descriptor_table*,uint32_t,const uint32_t*) { binding(cl,l,first,"tables",first,count); }
-extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4 experimental";
+extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.1 experimental";
 extern "C" __declspec(dllexport) const char *DESCRIPTION="Native CAS bypass and experimental Vector Motion Blur";
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime) {
     if(!reshade::register_addon(addon,runtime)) return false;
     fopen_s(&logfile,"F125Enhanced.log","w");
+    const bool dxc_ready=native_shutter::init(addon);
+    if(logfile){fprintf(logfile,"Native shutter DXC runtime: %s\n",dxc_ready?"loaded":"unavailable; original fallback");fflush(logfile);}
     poll_controls();
     reshade::register_event<reshade::addon_event::create_pipeline>(on_create);
     reshade::register_event<reshade::addon_event::init_pipeline>(on_pipeline);
@@ -174,5 +198,6 @@ extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon,HMODULE runtime)
     reshade::unregister_event<reshade::addon_event::init_pipeline>(on_pipeline);
     reshade::unregister_event<reshade::addon_event::create_pipeline>(on_create);
     { std::lock_guard<std::mutex> g(guard); if(logfile) fclose(logfile); logfile=nullptr; mb_pipelines.clear(); mb_bound.clear(); mb_layouts.clear(); binding_lines=0; }
+    native_shutter::shutdown();
     reshade::unregister_addon(addon,runtime);
 }
