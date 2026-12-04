@@ -1,0 +1,91 @@
+#pragma once
+#include <atomic>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include "native_shutter.hpp"
+namespace lighting {
+enum Control { Bloom, Radius, Threshold, Streaks, Flare, AO, Fog, Count };
+inline constexpr const char *names[]={"Bloom intensity","Bloom radius (sigma)","Bloom threshold","Light streaks","Lens flare intensity","Ambient occlusion intensity","Volumetric fog scale"};
+inline constexpr const char *keys[]={"Bloom","Radius","Threshold","Streaks","Flare","AO","Fog"};
+inline constexpr int steps[]={0,50,75,100,125,150,200};
+inline constexpr int neutral=3;
+inline std::array<std::atomic<int>,Count> values{};
+inline std::atomic<int> grade{0};
+// Grade presets are intentionally mild display-space RGB balance, not a new HDR transfer function.
+inline constexpr const char *grade_names="Native Default\0Natural Broadcast\0Cinematic Golden Hour\0Cinematic Night\0Realistic Rain\0";
+inline constexpr int presets[5][Count]={{3,3,3,3,3,3,3},{2,3,3,2,2,3,3},{4,4,2,4,3,4,4},{4,4,4,4,2,4,3},{3,3,3,2,1,4,4}};
+inline int kind(uint64_t h){
+ switch(h){
+ case 0x319c7cc35bf3f9f7ull:return Bloom;
+ case 0x03172a7d332436eaull:case 0x12a7a21e18468ba8ull:case 0x16f12a847331c024ull:case 0x3c27eb30ff8ad5b4ull:case 0x63a51b4f28600d82ull:case 0xffd0f2373719eb1full:return Radius;
+ case 0xc13bc2c4d722ee9dull:return Threshold;
+ case 0x8968dddd930848afull:return Streaks;
+ case 0xc31ed5fc89e5edf3ull:return Flare;
+ case 0x8dd08bb24fc0f31aull:case 0x6445d3d1bd40f993ull:return AO;
+ case 0x2122ada3df3bee35ull:case 0xef39ce0f1c8ec073ull:return Fog;
+ default:return -1;
+ }
+}
+inline int nearest(int v){int i=0;for(int j=1;j<7;++j)if(std::abs(v-steps[j])<std::abs(v-steps[i]))i=j;return i;}
+inline int clamp_grade(int v){return v>=0 && v<=4?v:0;}
+inline void load(){
+ for(int i=0;i<Count;++i){int x=nearest(GetPrivateProfileIntA("Lighting",keys[i],100,".\\F125Enhanced.ini"));values[i].store((i==Radius||i==Threshold)&&x==0?1:x);}
+ grade.store(clamp_grade(GetPrivateProfileIntA("Lighting","Grade",0,".\\F125Enhanced.ini")));
+}
+inline void save(){
+ char buf[16];for(int i=0;i<Count;++i){snprintf(buf,sizeof(buf),"%d",steps[values[i].load()]);WritePrivateProfileStringA("Lighting",keys[i],buf,".\\F125Enhanced.ini");}
+ snprintf(buf,sizeof(buf),"%d",grade.load());WritePrivateProfileStringA("Lighting","Grade",buf,".\\F125Enhanced.ini");
+}
+inline void apply_preset(int g){g=clamp_grade(g);for(int i=0;i<Count;++i)values[i].store(presets[g][i]);grade.store(g);save();}
+inline std::string fp(float x){ // exact LLVM float hex syntax, avoiding rounded decimal constants
+ double d=static_cast<double>(x);unsigned long long u=0;static_assert(sizeof(u)==sizeof(d));memcpy(&u,&d,sizeof(u));char b[32];snprintf(b,sizeof(b),"0x%016llX",u);return b;
+}
+inline bool scale_def(std::string &ir,const std::string &id,const std::string &expr,float f,bool add=false){
+ const std::string anchor="  %"+id+" = "+expr;
+ const std::string raw="%f125_light_"+id;
+ return native_shutter::replace_once(ir,anchor,"  "+raw+" = "+expr+"\n  %"+id+" = "+(add?"fadd":"fmul")+" fast float "+raw+", "+fp(f));
+}
+inline bool patch(std::string &ir,uint64_t h,int v,int g){
+ int k=kind(h);if(k<0||v<0||v>6)return false;
+ float f=steps[v]/100.0f;
+ if((k==Radius||k==Threshold)&&v==0)return false;
+ if(v!=neutral){
+ switch(k){
+ case Bloom:if(!scale_def(ir,"108","extractvalue %dx.types.CBufRet.f32 %107, 1",f))return false;break;
+ case Radius:
+ if(h==0x03172a7d332436eaull||h==0x12a7a21e18468ba8ull){if(!scale_def(ir,"89","extractvalue %dx.types.CBufRet.f32 %88, 0",f))return false;}
+ else if(!scale_def(ir,"127","extractvalue %dx.types.CBufRet.f32 %126, 0",f))return false;break;
+ case Threshold:
+ // The native threshold is log2-domain gain: raising the physical threshold reduces prepass gain.
+ if(!scale_def(ir,"164","extractvalue %dx.types.CBufRet.f32 %163, 0",-std::log2(f),true))return false;break;
+ case Streaks:
+ for(int i=0;i<3;++i)if(!scale_def(ir,std::to_string(38+i),"fmul fast float %"+std::to_string(35+i)+", 2.500000e-01",f))return false;break;
+ case Flare:if(!scale_def(ir,"30","fmul fast float %11, %3",f))return false;break;
+ case AO:
+ if(h==0x8dd08bb24fc0f31aull){if(!scale_def(ir,"1272","extractvalue %dx.types.CBufRet.f32 %1271, 1",f))return false;}
+ else if(!scale_def(ir,"410","extractvalue %dx.types.CBufRet.f32 %409, 1",f))return false;break;
+ case Fog:if(!scale_def(ir,"50","extractvalue %dx.types.CBufRet.f32 %49, 0",f))return false;break;
+ }
+ }
+ if(k==Bloom && g){
+ // Final tonemap RGB only; preserve alpha, native curve, exposure and HDR encoding.
+ // Saturation is a small luma mix, followed by mild per-channel balance.
+ constexpr float rgb[5][3]={{1,1,1},{1,1,1},{1.055f,1.015f,.94f},{.985f,1,1.035f},{.95f,1,1.045f}};
+ constexpr float sat[5]={1,.97f,1.04f,.96f,.88f};
+ const std::string first="  call void @dx.op.storeOutput.f32(i32 5, i32 0, i32 0, i8 0, float %287)";
+ auto at=ir.find(first);if(at==std::string::npos)return false;
+ std::string code;
+ for(int i=0;i<3;++i)code+="  %f125_l"+std::to_string(i)+" = fmul fast float %"+std::to_string(287+i)+", "+fp(i==0?.2126f:i==1?.7152f:.0722f)+"\n";
+ code+="  %f125_l01 = fadd fast float %f125_l0, %f125_l1\n  %f125_luma = fadd fast float %f125_l01, %f125_l2\n";
+ for(int i=0;i<3;++i){std::string n=std::to_string(i);code+="  %f125_delta"+n+" = fsub fast float %"+std::to_string(287+i)+", %f125_luma\n  %f125_sat"+n+" = fmul fast float %f125_delta"+n+", "+fp(sat[g])+"\n  %f125_mix"+n+" = fadd fast float %f125_sat"+n+", %f125_luma\n  %f125_rgb"+n+" = fmul fast float %f125_mix"+n+", "+fp(rgb[g][i])+"\n";}
+ ir.insert(at,code);
+ for(int i=0;i<3;++i)if(!native_shutter::replace_once(ir,"i8 "+std::to_string(i)+", float %"+std::to_string(287+i)+")","i8 "+std::to_string(i)+", float %f125_rgb"+std::to_string(i)+")"))return false;
+ }
+ return v!=neutral || (k==Bloom && g);
+}
+inline ComPtr<IDxcBlob> build(const void *code,size_t size,uint64_t h,int v,int g){
+ return native_shutter::build_ir(code,size,[=](std::string &ir){return patch(ir,h,v,g);});
+}
+}

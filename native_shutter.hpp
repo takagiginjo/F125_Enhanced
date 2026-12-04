@@ -62,7 +62,7 @@ inline bool init(HMODULE addon) {
     return compiler!=nullptr;
 }
 inline void shutdown() { if(compiler) FreeLibrary(compiler); compiler=nullptr; }
-inline ComPtr<IDxcBlob> build(const void *code,size_t size,uint64_t hash,int preset,int quality=0) {
+template<class Patch> inline ComPtr<IDxcBlob> build_ir(const void *code,size_t size,Patch patcher) {
     if(!compiler || !code || size>UINT32_MAX) return {};
     auto create=reinterpret_cast<DxcCreateInstanceProc>(GetProcAddress(compiler,"DxcCreateInstance"));
     if(!create) return {};
@@ -82,7 +82,7 @@ inline ComPtr<IDxcBlob> build(const void *code,size_t size,uint64_t hash,int pre
     auto start=ir.find("target datalayout");
     if(start==std::string::npos) return {};
     ir.erase(0,start);
-    if(!patch(ir,hash,preset,quality) || ir.size()>UINT32_MAX) return {};
+    if(!patcher(ir) || ir.size()>UINT32_MAX) return {};
     if(FAILED(lib->CreateBlobWithEncodingFromPinned(reinterpret_cast<const BYTE*>(ir.data()),static_cast<UINT32>(ir.size()),CP_UTF8,&patched))) return {};
     ComPtr<IDxcOperationResult> assembled;
     HRESULT status=E_FAIL;
@@ -94,5 +94,31 @@ inline ComPtr<IDxcBlob> build(const void *code,size_t size,uint64_t hash,int pre
     if(FAILED(validator->Validate(result.Get(),DxcValidatorFlags_InPlaceEdit,&checked)) || !checked ||
        FAILED(checked->GetStatus(&status)) || FAILED(status)) return {};
     return result;
+}
+
+inline bool soften(std::string &ir) {
+    // Allow a small contribution only across the far-depth classification,
+    // with the stencil bit clear at both center and sample. Retain all
+    // other native weights and the original normalization.
+    for(int k=0;k<2;++k) {
+        const std::string v=k?"456":"386", st=k?"441":"371";
+        const std::string a="  %"+v+" = call float @dx.op.unary.f32(i32 7, float %"+(k?"455":"385")+")";
+        auto pos=ir.find(a);if(pos==std::string::npos || ir.find(a,pos+a.size())!=std::string::npos)return false;
+        std::string raw="%f125_raw"+v, same="%f125_same"+v, allow="%f125_allow"+v, floor="%f125_floor"+v;
+        std::string code="  "+raw+a.substr(a.find(" ="))+"\n";
+        code+="  "+same+" = icmp eq i32 %"+st+", 0\n";
+        code+="  "+allow+" = and i1 "+same+", %103\n";
+        code+="  "+floor+" = call float @dx.op.binary.f32(i32 35, float "+raw+", float 0x3FC0000000000000)\n";
+        code+="  %"+v+" = select i1 "+allow+", float "+floor+", float "+raw;
+        ir.replace(pos,a.size(),code);
+    }
+    return true;
+}
+inline ComPtr<IDxcBlob> build(const void *code,size_t size,uint64_t hash,int preset,int quality=0,bool soft=false) {
+    return build_ir(code,size,[=](std::string &ir){
+        if((preset!=50 || quality!=0) && !patch(ir,hash,preset,quality))return false;
+        if(soft) return (hash==0x729704b01104a696ull || hash==0xcbff463571d9a97aull) && soften(ir);
+        return preset!=50 || quality!=0;
+    });
 }
 }

@@ -14,6 +14,8 @@
 #include <atomic>
 #include <cstdlib>
 #include "native_shutter.hpp"
+#include <cstring>
+#include "lighting.hpp"
 #include "mb_0.h"
 #include "mb_25.h"
 #include "mb_50.h"
@@ -42,6 +44,11 @@ static std::unordered_map<uint64_t,std::array<pipeline,28>> quality_clones;
 static std::atomic<unsigned long long> last_poll{0};
 static std::atomic<unsigned> swaps{0};
 static std::unordered_set<uint64_t> logged_binds;
+static std::atomic<bool> soft_rejection{false};
+static std::unordered_map<uint64_t,std::array<pipeline,28>> soft_clones;
+struct light_set { int kind=-1; uint64_t hash=0; std::array<pipeline,35> variants{}; };
+static std::unordered_map<uint64_t,light_set> light_clones;
+static std::unordered_set<uint64_t> light_logged;
 static void poll_controls() {
     auto now=GetTickCount64(); auto last=last_poll.load();
     if(now-last<250 || !last_poll.compare_exchange_strong(last,now)) return;
@@ -52,6 +59,8 @@ static void poll_controls() {
     selected.store(mode?index:index+7);
     int q=GetPrivateProfileIntA("MotionBlur","Samples",32,".\\F125Enhanced.ini");
     quality.store(q==16?1:q==64?3:q==0?0:2);
+    soft_rejection.store(GetPrivateProfileIntA("MotionBlur","SoftRejection",0,".\\F125Enhanced.ini")!=0);
+    lighting::load();
 }
 static void overlay(effect_runtime *) {
     int current=selected.load(), mode=current<7?1:0, preset=current%7;
@@ -61,6 +70,11 @@ static void overlay(effect_runtime *) {
     int q=quality.load();
     if(mode) ImGui::TextUnformatted("Samples: 32 (+center), native fallback experiment");
     else changed=ImGui::Combo("Native samples",&q,"Stock\0" "16 (+center)\0" "32 (+center)\0" "64 (+center)\0") || changed;
+    bool soft=soft_rejection.load();
+    if(ImGui::Checkbox("Soft rejection (experimental)",&soft)){
+        soft_rejection.store(soft);
+        WritePrivateProfileStringA("MotionBlur","SoftRejection",soft?"1":"0",".\\F125Enhanced.ini");
+    }
     ImGui::TextUnformatted("Native CAS removal: enabled");
     if(ImGui::Button("Restore defaults")) {mode=0;preset=2;q=2;changed=true;}
     if(changed) {
@@ -74,6 +88,20 @@ static void overlay(effect_runtime *) {
         std::lock_guard<std::mutex> g(guard);
         if(logfile){fprintf(logfile,"GUI mode=%d shutter=%d\n",mode,steps[preset]);fflush(logfile);}
     }
+    ImGui::Separator();
+    ImGui::TextUnformatted("Lighting and colour (experimental)");
+    int g=lighting::grade.load();
+    if(ImGui::Combo("Apply visual preset",&g,lighting::grade_names))lighting::apply_preset(g);
+    g=lighting::grade.load();
+    if(ImGui::Combo("Colour grade",&g,lighting::grade_names)){lighting::grade.store(g);lighting::save();}
+    for(int i=0;i<lighting::Count;++i){
+        int v=lighting::values[i].load();
+        char fmt[16];snprintf(fmt,sizeof(fmt),"%d%%%%",lighting::steps[v]);
+        if(ImGui::SliderInt(lighting::names[i],&v,(i==lighting::Radius||i==lighting::Threshold)?1:0,6,fmt)){
+            lighting::values[i].store(v);lighting::save();
+        }
+    }
+    if(ImGui::Button("Reset lighting to native"))lighting::apply_preset(0);
 }
 static uint64_t hash(const void *p,size_t n) {
     uint64_t h=14695981039346656037ull; auto b=static_cast<const unsigned char*>(p);
@@ -110,10 +138,30 @@ static bool on_create(device *dev,pipeline_layout,uint32_t count,const pipeline_
 static void on_pipeline(device *dev,pipeline_layout layout,uint32_t count,const pipeline_subobject *subs,pipeline p) {
     if(internal || dev->get_api()!=device_api::d3d12) return;
     for(uint32_t i=0;i<count;++i) {
-        if(subs[i].type!=pipeline_subobject_type::pixel_shader || subs[i].count!=1 || !subs[i].data) continue;
+        if((subs[i].type!=pipeline_subobject_type::pixel_shader && subs[i].type!=pipeline_subobject_type::compute_shader) || subs[i].count!=1 || !subs[i].data) continue;
         const auto &d=*static_cast<const shader_desc*>(subs[i].data);
         if(!d.code || !d.code_size) continue;
-        auto h=hash(d.code,d.code_size); if(!is_mb(h)) continue;
+        auto h=hash(d.code,d.code_size);
+        const int lk=lighting::kind(h);
+        if(lk>=0){
+            light_set ls;ls.kind=lk;ls.hash=h;
+            std::vector<pipeline_subobject> copy(subs,subs+count);
+            internal=true;
+            for(int g=0;g<(lk==lighting::Bloom?5:1);++g)for(int v=0;v<7;++v){
+                if(v==lighting::neutral && g==0)continue;
+                auto bytes=lighting::build(d.code,d.code_size,h,v,g);
+                if(!bytes)continue;
+                shader_desc shader=d;shader.code=bytes->GetBufferPointer();shader.code_size=bytes->GetBufferSize();shader.entry_point=nullptr;copy[i].data=&shader;
+                if(!dev->create_pipeline(layout,count,copy.data(),&ls.variants[g*7+v]))ls.variants[g*7+v]={};
+            }
+            internal=false;
+            std::lock_guard<std::mutex> lock(guard);
+            int ok=0;for(auto x:ls.variants)if(x.handle)++ok;
+            light_clones[p.handle]=ls;
+            if(logfile){fprintf(logfile,"Lighting %016llx kind=%d clones=%d\n",(unsigned long long)h,lk,ok);fflush(logfile);}
+            continue;
+        }
+        if(subs[i].type!=pipeline_subobject_type::pixel_shader || !is_mb(h))continue;
         std::array<pipeline,7> replacement{}, native{};
         if(h==0x0fb42390d3d14167ull || h==0x801bc1458756ac41ull) {
             std::vector<pipeline_subobject> copy(subs,subs+count);
@@ -151,7 +199,22 @@ static void on_pipeline(device *dev,pipeline_layout layout,uint32_t count,const 
             }
             internal=false;
         }
+        std::array<pipeline,28> soft{};
+        if(h==0x729704b01104a696ull || h==0xcbff463571d9a97aull){
+            std::vector<pipeline_subobject> copy(subs,subs+count);
+            internal=true;
+            for(int q=0;q<4;++q)for(int j=0;j<7;++j){
+                auto bytes=native_shutter::build(d.code,d.code_size,h,steps[j],qualities[q],true);
+                if(!bytes)continue;
+                shader_desc shader=d;shader.code=bytes->GetBufferPointer();shader.code_size=bytes->GetBufferSize();shader.entry_point=nullptr;copy[i].data=&shader;
+                if(!dev->create_pipeline(layout,count,copy.data(),&soft[q*7+j]))soft[q*7+j]={};
+            }
+            internal=false;
+        }
         std::lock_guard<std::mutex> g(guard);
+        int ok=0;for(auto s:soft)if(s.handle)++ok;
+        if(ok)soft_clones[p.handle]=soft;
+        if(logfile && (h==0x729704b01104a696ull || h==0xcbff463571d9a97aull)){fprintf(logfile,"Soft rejection %016llx clones=%d\n",(unsigned long long)h,ok);fflush(logfile);}
         for(auto q:high) if(q.handle) {quality_clones[p.handle]=high;break;}
         if(logfile && (h==0x729704b01104a696ull || h==0xcbff463571d9a97aull)) {
             fprintf(logfile,"Native sample clones %016llx:",(unsigned long long)h);
@@ -171,13 +234,29 @@ static void on_pipeline(device *dev,pipeline_layout layout,uint32_t count,const 
 }
 static void on_destroy_pipeline(device *dev,pipeline p) {
     if(internal) return;
+    std::array<pipeline,35> lights{};std::array<pipeline,28> soft{};
+    {std::lock_guard<std::mutex> g(guard);
+    auto l=light_clones.find(p.handle);if(l!=light_clones.end()){lights=l->second.variants;light_clones.erase(l);}
+    auto s=soft_clones.find(p.handle);if(s!=soft_clones.end()){soft=s->second;soft_clones.erase(s);}}
+    internal=true;for(auto x:lights)if(x.handle)dev->destroy_pipeline(x);for(auto x:soft)if(x.handle)dev->destroy_pipeline(x);internal=false;
     std::array<pipeline,7> replacement{}, native{};
     std::array<pipeline,28> high{};
     { std::lock_guard<std::mutex> g(guard); auto hi=quality_clones.find(p.handle); if(hi!=quality_clones.end()){high=hi->second;quality_clones.erase(hi);} mb_pipelines.erase(p.handle); auto i=clones.find(p.handle); if(i!=clones.end()){replacement=i->second;clones.erase(i);} auto n=native_clones.find(p.handle); if(n!=native_clones.end()){native=n->second;native_clones.erase(n);} }
     internal=true; for(auto q:high) if(q.handle) dev->destroy_pipeline(q); for(auto q:replacement) if(q.handle) dev->destroy_pipeline(q); for(auto q:native) if(q.handle) dev->destroy_pipeline(q); internal=false;
 }
 static void on_bind(command_list *cl,pipeline_stage stages,pipeline p) {
-    if(internal || cl->get_device()->get_api()!=device_api::d3d12 || !(static_cast<uint32_t>(stages)&static_cast<uint32_t>(pipeline_stage::pixel_shader))) return;
+    if(internal || cl->get_device()->get_api()!=device_api::d3d12)return;
+    pipeline light{};bool is_light=false;
+    {std::lock_guard<std::mutex> g(guard);
+    auto it=light_clones.find(p.handle);
+    if(it!=light_clones.end()){
+        is_light=true;auto &s=it->second;int v=lighting::values[s.kind].load(),gidx=s.kind==lighting::Bloom?lighting::grade.load():0;
+        light=s.variants[gidx*7+v];
+        uint64_t key=s.hash^(uint64_t(gidx*7+v+1)<<56);
+        if(logfile&&light_logged.insert(key).second){fprintf(logfile,"Lighting bind %016llx value=%d grade=%d replacement=%d\n",(unsigned long long)s.hash,lighting::steps[v],gidx,light.handle!=0);fflush(logfile);}
+    }}
+    if(is_light){if(light.handle){internal=true;cl->bind_pipeline(stages,light);internal=false;}return;}
+    if(!(static_cast<uint32_t>(stages)&static_cast<uint32_t>(pipeline_stage::pixel_shader)))return;
     pipeline replacement{}; int index=selected.load(); int q=quality.load(); uint64_t shader_hash=0;
     { std::lock_guard<std::mutex> g(guard); auto i=mb_pipelines.find(p.handle);
       if(i==mb_pipelines.end()) mb_bound.erase(cl); else { mb_bound[cl]=i->second; shader_hash=i->second; }
@@ -191,15 +270,19 @@ static void on_bind(command_list *cl,pipeline_stage stages,pipeline p) {
           } else {auto j=clones.find(p.handle);if(j!=clones.end()) replacement=j->second[index];}
       }
       else { auto j=native_clones.find(p.handle); if(j!=native_clones.end()) replacement=j->second[index-7]; auto hi=quality_clones.find(p.handle); if(q && hi!=quality_clones.end() && hi->second[q*7+index-7].handle) replacement=hi->second[q*7+index-7]; } }
+    if(soft_rejection.load()){
+        std::lock_guard<std::mutex> g(guard);auto s=soft_clones.find(p.handle);
+        if(s!=soft_clones.end()){auto x=s->second[(index<7?2:q)*7+index%7];if(x.handle)replacement=x;}
+    }
     if(replacement.handle) {
         internal=true; cl->bind_pipeline(stages,replacement); internal=false;
         
     }
     if(shader_hash) {
         std::lock_guard<std::mutex> g(guard);
-        const uint64_t key=shader_hash ^ (uint64_t(index+1+q*16)<<56);
+        const uint64_t key=shader_hash ^ (uint64_t(index+1+q*16+(soft_rejection.load()?80:0))<<56);
         if(logfile && logged_binds.insert(key).second) {
-            fprintf(logfile,"MB bind hash=%016llx mode=%s shutter=%d samples=%d replacement=%d\n",(unsigned long long)shader_hash,index<7?"Vector":"Original",steps[index%7],index<7?32:qualities[q],replacement.handle!=0);
+            fprintf(logfile,"MB bind hash=%016llx mode=%s shutter=%d samples=%d soft=%d replacement=%d\n",(unsigned long long)shader_hash,index<7?"Vector":"Original",steps[index%7],index<7?32:qualities[q],soft_rejection.load()?1:0,replacement.handle!=0);
             fflush(logfile);
         }
     }
@@ -232,7 +315,7 @@ static void binding(command_list *cl,pipeline_layout l,uint32_t param,const char
 static void on_constants(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,uint32_t first,uint32_t count,const void*) { binding(cl,l,param,"constants",first,count); }
 static void on_descriptors(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,const descriptor_table_update &u) { binding(cl,l,param,"push_descriptors",u.binding,u.count); }
 static void on_tables(command_list *cl,shader_stage,pipeline_layout l,uint32_t first,uint32_t count,const descriptor_table*,uint32_t,const uint32_t*) { binding(cl,l,first,"tables",first,count); }
-extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.4 experimental";
+extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.5 experimental";
 extern "C" __declspec(dllexport) const char *DESCRIPTION="Native CAS bypass and experimental Vector Motion Blur";
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime) {
     if(!reshade::register_addon(addon,runtime)) return false;
