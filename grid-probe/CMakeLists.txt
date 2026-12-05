@@ -5,3 +5,6 @@ add_library(GRIDLegendsProbe SHARED lighting_probe.cpp)
 target_include_directories(GRIDLegendsProbe PRIVATE "${RESHADE_INCLUDE}")
 target_compile_features(GRIDLegendsProbe PRIVATE cxx_std_17)
 set_target_properties(GRIDLegendsProbe PROPERTIES PREFIX "" SUFFIX ".addon64")
+
+add_executable(GRIDCareerRuntimeProbe career_runtime.cpp)
+target_compile_features(GRIDCareerRuntimeProbe PRIVATE cxx_std_17)

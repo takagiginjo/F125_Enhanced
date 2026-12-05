@@ -19,7 +19,9 @@ jobs:
           name: GRIDLegendsProbe-v0.3-camera-career
           path: |
             grid-build/Release/GRIDLegendsProbe.addon64
+            grid-build/Release/GRIDCareerRuntimeProbe.exe
             grid-probe/GRIDLegendsProbe.ini
             grid-probe/README.md
             grid-probe/Probe-CareerAssets.ps1
+            grid-probe/Probe-CareerAssets-v2.py
           if-no-files-found: error
