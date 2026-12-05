@@ -16,7 +16,7 @@ jobs:
         run: cmake --build grid-build --config Release
       - uses: actions/upload-artifact@v4
         with:
-          name: GRIDLegendsProbe-v0.2-camera-career
+          name: GRIDLegendsProbe-v0.3-camera-career
           path: |
             grid-build/Release/GRIDLegendsProbe.addon64
             grid-probe/GRIDLegendsProbe.ini

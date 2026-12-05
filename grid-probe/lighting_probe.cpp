@@ -1,5 +1,7 @@
 #include <reshade.hpp>
 #include <windows.h>
+#include <d3d12.h>
+#include <set>
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -11,6 +13,7 @@
 #include <unordered_set>
 #include <vector>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 using namespace reshade::api;
@@ -33,48 +36,73 @@ bool capture_all=false;
 bool f9_down=false;
 uint64_t camera_until=0,camera_samples=0;
 FILE* camera_file=nullptr;
-struct map_record {const void* data=nullptr;uint64_t bytes=0;};
-std::unordered_map<uint64_t,map_record> camera_maps;
-// Capture only exact-sized reflected scene-buffer uploads. No arbitrary
-// process reads, no GPU mapping initiated by us and no writes.
-void camera_sample(const void* data,uint64_t bytes,const char* source){
- if(!camera_file||frames>=camera_until||camera_samples>=2048||!data||
-    (bytes!=10528&&bytes!=10752))return;
- const auto* b=static_cast<const unsigned char*>(data);
- float proj[16],plain[16],position[4];
- memcpy(proj,b+576,sizeof proj);memcpy(plain,b+640,sizeof plain);memcpy(position,b+976,sizeof position);
- for(float v:plain)if(!std::isfinite(v))return;
- for(float v:position)if(!std::isfinite(v))return;
+// Capture only CBV bindings, not global resource map/unmap hooks.
+std::unordered_map<uint64_t,std::unordered_set<uint32_t>> root_scene;
+std::set<std::pair<uint64_t,uint64_t>> sampled;
+uint64_t root_hits=0, descriptor_hits=0, reads=0, rejected=0, unavailable=0;
+std::atomic<bool> camera_active{false};
+void camera_sample(const buffer_range& range,const char* source){
+ if(!camera_file||frames>=camera_until||camera_samples>=2048||!range.buffer.handle||
+    (range.size!=UINT64_MAX&&range.size<10528)||sampled.size()>=24)return;
+ if(!sampled.emplace(range.buffer.handle,range.offset).second)return;
+ auto* resource=reinterpret_cast<ID3D12Resource*>(range.buffer.handle);
+ auto desc=resource->GetDesc();
+ if(desc.Dimension!=D3D12_RESOURCE_DIMENSION_BUFFER||range.offset>desc.Width||desc.Width-range.offset<10528){++unavailable;return;}
+ D3D12_HEAP_PROPERTIES heap{};D3D12_HEAP_FLAGS flags{};
+ if(FAILED(resource->GetHeapProperties(&heap,&flags))||heap.Type!=D3D12_HEAP_TYPE_UPLOAD){++unavailable;return;}
+ // Map only known CPU upload resources, with an explicitly read-only range.
+ // No writes, no GPU readback, no persistent pointer, no resource barriers.
+ D3D12_RANGE read_range{SIZE_T(range.offset+576),SIZE_T(range.offset+992)};
+ void* data=nullptr;if(FAILED(resource->Map(0,&read_range,&data))||!data){++unavailable;return;}
+ std::array<unsigned char,416> bytes{};SIZE_T copied=0;
+ BOOL ok=ReadProcessMemory(GetCurrentProcess(),static_cast<const unsigned char*>(data)+range.offset+576,bytes.data(),bytes.size(),&copied);
+ D3D12_RANGE no_write{0,0};resource->Unmap(0,&no_write);
+ if(!ok||copied!=bytes.size()){++unavailable;return;}++reads;
+ float proj[16],plain[16],position[4];memcpy(proj,bytes.data(),64);memcpy(plain,bytes.data()+64,64);memcpy(position,bytes.data()+400,16);
+ for(float v:plain)if(!std::isfinite(v)){++rejected;return;}
+ for(float v:position)if(!std::isfinite(v)){++rejected;return;}
  float x=std::abs(plain[0]),y=std::abs(plain[5]);
- // Perspective matrix candidate, in either row/column order; reject
- // orthographic matrices and impossible FOV/aspect values.
- if(x<0.2f||x>12.f||y<0.2f||y>12.f||y/x<0.5f||y/x>4.f||
-    std::abs(plain[15])>0.001f||
-    (std::abs(std::abs(plain[11])-1.f)>0.01f&&std::abs(std::abs(plain[14])-1.f)>0.01f))return;
+ if(x<0.2f||x>12.f||y<0.2f||y>12.f||y/x<0.5f||y/x>4.f||std::abs(plain[15])>0.001f||
+ (std::abs(std::abs(plain[11])-1.f)>0.01f&&std::abs(std::abs(plain[14])-1.f)>0.01f)){++rejected;return;}
  fprintf(camera_file,"%llu\t%s\t%llu\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f",
-  (unsigned long long)frames,source,(unsigned long long)bytes,2.f*std::atan(1.f/x)*57.2957795f,
-  2.f*std::atan(1.f/y)*57.2957795f,y/x,position[0],position[1],position[2]);
+ (unsigned long long)frames,source,(unsigned long long)range.size,2.f*std::atan(1.f/x)*57.2957795f,
+ 2.f*std::atan(1.f/y)*57.2957795f,y/x,position[0],position[1],position[2]);
  for(float v:proj)fprintf(camera_file,"\t%.8g",v);
  for(float v:plain)fprintf(camera_file,"\t%.8g",v);
  fputc('\n',camera_file);++camera_samples;
 }
-void camera_map(device* d,resource r,uint64_t offset,uint64_t size,map_access,void** data){
- if(d->get_api()!=device_api::d3d12||!data||!*data)return;
- if(size!=10528&&size!=10752)return;
- std::lock_guard<std::mutex> g(guard);
- if(camera_maps.size()<256)camera_maps[r.handle]={*data,size};
+void camera_layout(device* d,uint32_t count,const pipeline_layout_param* params,pipeline_layout layout){
+ if(d->get_api()!=device_api::d3d12||!params)return;
+ std::lock_guard<std::mutex>g(guard);
+ for(uint32_t i=0;i<count;++i){
+  const auto& p=params[i];
+  auto match=[](const descriptor_range& r){return r.type==descriptor_type::constant_buffer&&r.dx_register_index==4&&r.dx_register_space==0&&r.count==1;};
+  if(p.type==pipeline_layout_param_type::push_descriptors&&match(p.push_descriptors))root_scene[layout.handle].insert(i);
+  if(p.type==pipeline_layout_param_type::push_descriptors_with_ranges_and_flags&&p.descriptor_table_with_flags.count==1&&match(p.descriptor_table_with_flags.ranges[0]))root_scene[layout.handle].insert(i);
+ }
 }
-void camera_unmap(device* d,resource r){
- if(d->get_api()!=device_api::d3d12)return;
- std::lock_guard<std::mutex> g(guard);auto i=camera_maps.find(r.handle);
- if(i==camera_maps.end())return;camera_sample(i->second.data,i->second.bytes,"unmap");camera_maps.erase(i);
+void camera_layout_destroy(device*,pipeline_layout l){std::lock_guard<std::mutex>g(guard);root_scene.erase(l.handle);}
+void camera_push(command_list* cl,shader_stage,pipeline_layout layout,uint32_t param,const descriptor_table_update& u){
+ if(!camera_active.load(std::memory_order_relaxed)||u.type!=descriptor_type::constant_buffer||!u.descriptors||u.count!=1||cl->get_device()->get_api()!=device_api::d3d12)return;
+ std::lock_guard<std::mutex>g(guard);auto it=root_scene.find(layout.handle);
+ if(it==root_scene.end()||!it->second.count(param))return;
+ ++root_hits;camera_sample(*static_cast<const buffer_range*>(u.descriptors),"root_b4");
 }
-bool camera_update(device* d,const void* data,resource,uint64_t,uint64_t size){
- if(d->get_api()!=device_api::d3d12|| (size!=10528&&size!=10752))return false;
- std::lock_guard<std::mutex> g(guard);camera_sample(data,size,"update");return false;
+bool camera_descriptor(device* d,uint32_t count,const descriptor_table_update* updates){
+ if(!camera_active.load(std::memory_order_relaxed)||d->get_api()!=device_api::d3d12||!updates)return false;
+ std::lock_guard<std::mutex>g(guard);
+ for(uint32_t i=0;i<count;++i){const auto& u=updates[i];if(u.type!=descriptor_type::constant_buffer||!u.descriptors)continue;
+ auto ranges=static_cast<const buffer_range*>(u.descriptors);
+ for(uint32_t j=0;j<u.count&&j<256;++j)if(ranges[j].size==10528||ranges[j].size==10752){++descriptor_hits;camera_sample(ranges[j],"exact_cbv");}}
+ return false;
 }
-void camera_destroy(device*,resource r){std::lock_guard<std::mutex> g(guard);camera_maps.erase(r.handle);}
-
+void close_camera(){
+ camera_active.store(false,std::memory_order_relaxed);
+ if(!camera_file)return;
+ fprintf(camera_file,"# root_b4=%llu exact_cbv=%llu reads=%llu rejected=%llu unavailable=%llu candidates=%llu\n",
+ (unsigned long long)root_hits,(unsigned long long)descriptor_hits,(unsigned long long)reads,(unsigned long long)rejected,(unsigned long long)unavailable,(unsigned long long)camera_samples);
+ fclose(camera_file);camera_file=nullptr;
+}
 uint64_t hash(const void *p,size_t n) {
     uint64_t h=14695981039346656037ull;
     auto b=static_cast<const unsigned char*>(p);
@@ -179,22 +207,22 @@ void on_present(command_queue *q,swapchain*,const rect*,const rect*,uint32_t,con
     f8_down=down;
     bool cam=(GetAsyncKeyState(VK_F9)&0x8000)!=0;
     if(cam&&!f9_down){
-        if(camera_file)fclose(camera_file);camera_file=nullptr;
+        close_camera();
         auto name=std::wstring(L"camera_candidates_")+std::to_wstring(frames)+L".tsv";
         if(!_wfopen_s(&camera_file,(folder/name).c_str(),L"w")&&camera_file){
             fprintf(camera_file,"frame\tsource\tbytes\thfov_deg\tvfov_deg\taspect\tcamera_x\tcamera_y\tcamera_z");
             for(int j=0;j<16;j++)fprintf(camera_file,"\tprojection_%d",j);
             for(int j=0;j<16;j++)fprintf(camera_file,"\tprojection_nj_%d",j);
-            fputc('\n',camera_file);camera_until=frames+120;camera_samples=0;
+            fputc('\n',camera_file);camera_until=frames+120;camera_samples=0;root_hits=descriptor_hits=reads=rejected=unavailable=0;camera_active.store(true,std::memory_order_relaxed);
         }
     }
-    f9_down=cam;
-    if(camera_file&&(frames>=camera_until||camera_samples>=2048)){fclose(camera_file);camera_file=nullptr;}
+    f9_down=cam;sampled.clear();
+    if(camera_file&&(frames>=camera_until||camera_samples>=2048))close_camera();
     if(trace&&(frames>=trace_until||trace_lines>=100000)){fclose(trace);trace=nullptr;snapshot();}
     if(frames%300==0)snapshot();
 }
 }
-extern "C" __declspec(dllexport) const char *NAME="GRID Legends Camera and Shader Probe v0.2";
+extern "C" __declspec(dllexport) const char *NAME="GRID Legends Camera and Shader Probe v0.3";
 extern "C" __declspec(dllexport) const char *DESCRIPTION="Read-only D3D12 lighting shader inventory and targeted capture";
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime){
     if(!reshade::register_addon(addon,runtime))return false;
@@ -204,12 +232,12 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime){
     folder=std::filesystem::absolute(std::filesystem::path(L"GRIDLegendsProbe")/run,ec);
     if(!ec)std::filesystem::create_directories(folder/L"shaders",ec);
     if(ec){reshade::unregister_addon(addon,runtime);return false;}
-    capture_all=GetPrivateProfileIntA("Capture","AllShaders",1,".\\GRIDLegendsProbe.ini")!=0;
+    capture_all=GetPrivateProfileIntA("Capture","AllShaders",0,".\\GRIDLegendsProbe.ini")!=0;
     budget=uint64_t(std::clamp<unsigned>(GetPrivateProfileIntA("Capture","BudgetMiB",512,".\\GRIDLegendsProbe.ini"),64,2048))*1024*1024;
-    reshade::register_event<reshade::addon_event::map_buffer_region>(camera_map);
-    reshade::register_event<reshade::addon_event::unmap_buffer_region>(camera_unmap);
-    reshade::register_event<reshade::addon_event::update_buffer_region>(camera_update);
-    reshade::register_event<reshade::addon_event::destroy_resource>(camera_destroy);
+    reshade::register_event<reshade::addon_event::init_pipeline_layout>(camera_layout);
+    reshade::register_event<reshade::addon_event::destroy_pipeline_layout>(camera_layout_destroy);
+    reshade::register_event<reshade::addon_event::push_descriptors>(camera_push);
+    reshade::register_event<reshade::addon_event::update_descriptor_tables>(camera_descriptor);
     reshade::register_event<reshade::addon_event::init_pipeline>(on_pipeline);
     reshade::register_event<reshade::addon_event::destroy_pipeline>(on_destroy);
     reshade::register_event<reshade::addon_event::bind_pipeline>(on_bind);
@@ -223,10 +251,10 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime){
     return true;
 }
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon,HMODULE runtime){
-    reshade::unregister_event<reshade::addon_event::map_buffer_region>(camera_map);
-    reshade::unregister_event<reshade::addon_event::unmap_buffer_region>(camera_unmap);
-    reshade::unregister_event<reshade::addon_event::update_buffer_region>(camera_update);
-    reshade::unregister_event<reshade::addon_event::destroy_resource>(camera_destroy);
+    reshade::unregister_event<reshade::addon_event::init_pipeline_layout>(camera_layout);
+    reshade::unregister_event<reshade::addon_event::destroy_pipeline_layout>(camera_layout_destroy);
+    reshade::unregister_event<reshade::addon_event::push_descriptors>(camera_push);
+    reshade::unregister_event<reshade::addon_event::update_descriptor_tables>(camera_descriptor);
     reshade::unregister_event<reshade::addon_event::present>(on_present);
     reshade::unregister_event<reshade::addon_event::draw_or_dispatch_indirect>(on_indirect);
     reshade::unregister_event<reshade::addon_event::dispatch>(on_dispatch);
@@ -237,6 +265,6 @@ extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon,HMODULE runtime)
     reshade::unregister_event<reshade::addon_event::bind_pipeline>(on_bind);
     reshade::unregister_event<reshade::addon_event::destroy_pipeline>(on_destroy);
     reshade::unregister_event<reshade::addon_event::init_pipeline>(on_pipeline);
-    {std::lock_guard<std::mutex>g(guard);if(trace){fclose(trace);trace=nullptr;}if(camera_file){fclose(camera_file);camera_file=nullptr;}camera_maps.clear();snapshot();bound.clear();pipelines.clear();entries.clear();}
+    {std::lock_guard<std::mutex>g(guard);if(trace){fclose(trace);trace=nullptr;}close_camera();root_scene.clear();sampled.clear();snapshot();bound.clear();pipelines.clear();entries.clear();}
     reshade::unregister_addon(addon,runtime);
 }
