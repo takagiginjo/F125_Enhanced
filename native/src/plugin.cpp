@@ -33,13 +33,15 @@ struct Controller {
  Profile applied=Profile::Native;
  int car=-1;
  void* handle=nullptr;
- bool checked=false, recovery_done=false;
+ bool checked=false;
+ unsigned recovery_count=0;
+ double recovery_at=0;
  double diagnostic_at=0;
  unsigned supported=0, verified=0, readable=0, attempted=0, level=0;
  std::vector<std::pair<const char*,float>> targets;
  double retry=0, verify_at=0;
  std::vector<live::Layer> layers;
- void clear(){layers.clear();targets.clear();supported=verified=readable=attempted=0;car=-1;handle=nullptr;checked=false;recovery_done=false;diagnostic_at=0;applied=Profile::Native;retry=0;verify_at=0;}
+ void clear(){layers.clear();targets.clear();supported=verified=readable=attempted=0;car=-1;handle=nullptr;checked=false;recovery_count=0;recovery_at=0;diagnostic_at=0;applied=Profile::Native;retry=0;verify_at=0;}
 };
 static Controller teammate,nemesis;
 static double elapsed=0, heartbeat=0, clock_s=0;
@@ -149,7 +151,7 @@ static void apply(Controller &ctl,const live::Car &car,Profile profile,unsigned 
 }
 static void maintain(Controller &ctl,const live::Car &car,Profile profile,unsigned level){
  if(profile==Profile::Native){ctl.clear();return;}
- if(ctl.car!=int(car.index())||ctl.handle!=car.handle()||ctl.applied!=profile||ctl.level!=level||(ctl.supported==0&&ctl.retry>=15.0))
+ if(ctl.car!=int(car.index())||ctl.handle!=car.handle()||ctl.applied!=profile||ctl.level!=level)
   apply(ctl,car,profile,level);
 }
 static bool max_driver(const std::string &p){
@@ -195,8 +197,9 @@ static int read_field(const live::Car& car,const char* key,float& value){
  return ops->get(car.index(),car.handle(),static_cast<uint32_t>(*id),&value);
 }
 static void verify(Controller &ctl,const live::Car &car,const std::vector<live::Car>& roster){
- if(ctl.targets.empty()||clock_s<ctl.verify_at)return;
- ctl.verify_at=clock_s+2.0;
+ if(ctl.applied==Profile::Native||clock_s<ctl.verify_at)return;
+ ctl.verify_at=clock_s+1.0;
+ if(ctl.recovery_at==0)ctl.recovery_at=clock_s+5.0;
  unsigned matched=0,readable=0;
  std::array<int,7> codes{};
  std::array<float,7> observed{};
@@ -224,7 +227,7 @@ static void verify(Controller &ctl,const live::Car &car,const std::vector<live::
     const auto& t=ctl.targets[j];
     swofty::log("[toe] readback detail car=%u key=%s code=%d actual=%.3f target=%.3f",car.index(),t.first,codes[j],observed[j],t.second);
    }
-   if(!readable){
+   if(!readable&&!ctl.targets.empty()){
     float value=0;
     const int grip=read_field(car,"ai.grip_scale",value);
     swofty::log("[toe] readback control car=%u ai.grip_scale code=%d",car.index(),grip);
@@ -237,15 +240,17 @@ static void verify(Controller &ctl,const live::Car &car,const std::vector<live::
    }
   }
  }
- // A deferred or lost registration gets one bounded recovery per unchanged
- // profile. Also reapply when an initially unavailable record becomes readable.
+ // Recover persistently with bounded backoff, only through documented layers.
  // Never escalate priority or write directly; keep the honest amber status.
  const bool became_readable=was_checked&&old_readable==0&&readable>0;
- if(incomplete&&(!ctl.recovery_done&&(ctl.retry>=15.0||became_readable))){
+ if(!incomplete){ctl.recovery_count=0;ctl.recovery_at=clock_s+5.0;}
+ if(incomplete&&(clock_s>=ctl.recovery_at||(became_readable&&ctl.retry>=2.0))){
   const auto profile=ctl.applied;const unsigned level=ctl.level;
   swofty::log("[toe] recovery re-register car=%u profile=%s readable=%u verified=%u reason=%s",car.index(),pname(profile),readable,matched,became_readable?"record_ready":"timeout");
+  const unsigned count=std::min(ctl.recovery_count+1u,4u);
   apply(ctl,car,profile,level);
-  ctl.recovery_done=true;
+  ctl.recovery_count=count;
+  ctl.recovery_at=clock_s+std::min(30.0,5.0*double(1u<<(count-1)));
   ctl.verify_at=clock_s+0.5;
  }
 }
@@ -344,7 +349,7 @@ static void tick(double dt,void*){
   maintain(teammate,*mi,profile,level);verify(teammate,*mi,roster);
   if(profile==Profile::Native)status(requested==Mode::Native?"ORDRES NATIFS":"AUTO - LIBRE");
   else if(!teammate.supported)status("CHAMPS INDISPO",mfd::Tone::amber);
-  else if(!teammate.verified){char label[17];std::snprintf(label,sizeof(label),"COUCHE %u/%u",teammate.supported,teammate.attempted);status(label,mfd::Tone::amber);}
+  else if(!teammate.verified){char label[17];std::snprintf(label,sizeof(label),"ATTENTE %u/%u",teammate.verified,teammate.attempted);status(label,mfd::Tone::amber);}
   else {char label[17];std::snprintf(label,sizeof(label),"%s %u/%u",pname(profile),teammate.verified,teammate.attempted);status(label,teammate.verified==teammate.attempted?mfd::Tone::green:mfd::Tone::amber);}
  }else{teammate.clear();status("EQUIPIER ABSENT",mfd::Tone::amber);}
  auto rc=valid(maxidx);auto ri=findcar(maxidx);
@@ -370,7 +375,7 @@ SWOFTY_ON_LOAD {
  ev::subscribe("pause",pause_cb);ev::subscribe("resume",resume_cb);
  ev::on<mfd::events::Row>().after(row);
  auto t=ev::on_frame(tick);
- swofty::log("[toe] v0.3.4 loaded | combat duel=5000ms rival duel=2500ms | session=%s race=%s end=%s unload=%s tick=%s | experimental racecraft only",
+ swofty::log("[toe] v0.3.4 recovery experiment loaded | combat duel=5000ms rival duel=2500ms | session=%s race=%s end=%s unload=%s tick=%s | experimental racecraft only",
  ev::name(a),ev::name(b),ev::name(c),ev::name(d),ev::name(t));
 }
 SWOFTY_ADDON()
