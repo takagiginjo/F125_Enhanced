@@ -14,3 +14,6 @@ target_compile_features(GRIDCameraRuntimeProbe PRIVATE cxx_std_17)
 
 add_executable(GRIDFovSourceProbe fov_source.cpp)
 target_compile_features(GRIDFovSourceProbe PRIVATE cxx_std_17)
+
+add_executable(GRIDCockpitFovAnchor cockpit_anchor.cpp)
+target_compile_features(GRIDCockpitFovAnchor PRIVATE cxx_std_17)
