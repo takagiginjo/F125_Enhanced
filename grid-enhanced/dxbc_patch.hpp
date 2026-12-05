@@ -26,7 +26,35 @@ inline std::array<W,4> digest(const uint8_t* b,size_t n){
  put(tail,W(n*8));put(tail+60,W(1|n*2));block(tail);return st;
 }
 struct Edit {size_t instr,operand;W token,reg,temp;};
-inline bool edit_words(std::vector<W>&a,bool mb,float shutter,float bloom,int grade){
+inline bool expand_vector(std::vector<W>& a){
+ // Native unrolled sample pattern: preserve original vector decode, center
+ // color, clamping and packed motion classification. Reuse the middle pair's
+ // scratch registers and accumulator; it does not modify the span r2.
+ if(a.size()!=1919||a[603]!=0x0c000032||a[945]!=0x0c000032||
+    a[1128]!=0x08000036||a[1258]!=0x0c000032||a[1879]!=0x0700000e||
+    a[609]!=0xbf471c72||a[951]!=0xbeaaaaaa)return false;
+ std::vector<W> out(a.begin(),a.begin()+945);
+ auto factors=[](std::vector<W>& v,size_t i,float x,float y){
+   v[i]=v[i+1]=fp(x);v[i+2]=v[i+3]=fp(y);
+ };
+ factors(out,609,-31.f/32.f,-29.f/32.f);
+ // Center + 2 initial taps + 14 pairs + one terminal tap = 32.
+ for(int k=0;k<14;k++){
+   std::vector<W> pair(a.begin()+945,a.begin()+1258);
+   factors(pair,6,float(-27+4*k)/32.f,float(-25+4*k)/32.f);
+   out.insert(out.end(),pair.begin(),pair.end());
+ }
+ std::vector<W> last(a.begin()+945,a.begin()+1128);
+ factors(last,6,31.f/32.f,31.f/32.f);
+ out.insert(out.end(),last.begin(),last.end());
+ // r1.z already contains center + accumulated accepted sample weights.
+ const W denominator[]={0x05000036,0x00100012,0,0x0010002a,1};
+ out.insert(out.end(),std::begin(denominator),std::end(denominator));
+ out.insert(out.end(),a.begin()+1879,a.end());
+ a.swap(out);a[1]=W(a.size());return true;
+}
+inline bool edit_words(std::vector<W>&a,bool mb,float shutter,float bloom,int grade,bool vector=false){
+
  const size_t decl=mb?47:101,first=mb?53:107;
  const W temps=mb?8:10;
  if(a.size()!=(mb?1919:981)||a[0]!=0x50051||a[1]!=a.size()||a[decl]!=0x02000068||a[decl+1]!=temps)return false;
@@ -42,17 +70,29 @@ inline bool edit_words(std::vector<W>&a,bool mb,float shutter,float bloom,int gr
   if(bloom!=1){W t=temps+added++;mul(t,1,4,{bloom,1,1,1});edits.push_back({668,673,0x00308006,4,t});}
   if(grade){W t=temps+added++;mul(t,7,13,grade==1?std::array<float,4>{0.94f,0.99f,1.07f,1}:std::array<float,4>{1.08f,1.04f,0.83f,1});edits.push_back({959,964,0x00308246,13,t});}
  }
- if(!added)return false;
+ if(!added&&!vector)return false;
  for(auto e:edits){if(e.operand+3>=a.size()||a[e.operand]!=e.token||a[e.operand+1]!=0||a[e.operand+2]!=0||a[e.operand+3]!=e.reg)return false;W len=(a[e.instr]>>24)&127;if(len<3||e.operand+4>e.instr+len)return false;}
+ if(vector&&(!mb||!expand_vector(a)))return false;
  // Descending offsets keep the exact captured instruction anchors valid.
  std::sort(edits.begin(),edits.end(),[](auto x,auto y){return x.operand>y.operand;});
  for(auto e:edits){W len=(a[e.instr]>>24)&127;a[e.instr]=(a[e.instr]&~0x7f000000u)|((len-2)<<24);a[e.operand]=0x00100000u|(e.token&0xfffu);a[e.operand+1]=e.temp;a.erase(a.begin()+e.operand+2,a.begin()+e.operand+4);}
  a[decl+1]=temps+added;a.insert(a.begin()+first,prefix.begin(),prefix.end());a[1]=W(a.size());
  size_t i=2;while(i<a.size()){W op=a[i]&2047;size_t len=(a[i]>>24)&127;if(op==53){if(i+1>=a.size())return false;len=a[i+1];}if(!len||len>a.size()-i)return false;i+=len;}return i==a.size();
 }
-inline Bytes patch(const void* raw,size_t n,bool mb,float shutter,float bloom,int grade){
+inline bool sharpen_words(std::vector<W>& a,float strength){
+ // Verified copy PS: 1.5*center - .125*(N+S+E+W), then native gain.
+ // Change coefficients together to preserve DC gain, keep copy/black/alpha.
+ if(a.size()!=295||a[0]!=0x00000051||a[236]!=0x0a000038||
+    a[246]!=0x0d000032||a[242]!=0x3e000000||a[252]!=0x3fc00000)return false;
+ for(size_t i=242;i<=244;i++)if(a[i]!=0x3e000000)return false;
+ for(size_t i=252;i<=254;i++)if(a[i]!=0x3fc00000)return false;
+ for(size_t i=242;i<=244;i++)a[i]=fp(0.125f*strength);
+ for(size_t i=252;i<=254;i++)a[i]=fp(1.f+0.5f*strength);
+ return true;
+}
+inline Bytes patch(const void* raw,size_t n,bool mb,float shutter,float bloom,int grade,bool vector=false,float sharp=-1.f){
  if(!raw||n<32||n>1024*1024)return{};auto b=(const uint8_t*)raw;
- if(memcmp(b,"DXBC",4)||get(b+24)!=n||fnv(raw,n)!=(mb?0xbbd6b5af64984179ull:0x95ba586eec699442ull))return{};
+ if(memcmp(b,"DXBC",4)||get(b+24)!=n||fnv(raw,n)!=(sharp>=0?0xb26c5d68456ea670ull:mb?0xbbd6b5af64984179ull:0x95ba586eec699442ull))return{};
  auto old=digest(b+20,n-20);if(memcmp(old.data(),b+4,16))return{};
  W count=get(b+28);if(!count||count>64||32+count*4>n)return{};
  Bytes out(b,b+32+count*4);bool done=false;
@@ -60,7 +100,7 @@ inline Bytes patch(const void* raw,size_t n,bool mb,float shutter,float bloom,in
   W off=get(b+32+4*i);if(off>n-8)return{};W size=get(b+off+4);if(size>n-off-8)return{};
   // Retain all other chunks including original root signature and reflection.
   put(out.data()+32+4*i,W(out.size()));size_t dst=out.size();out.insert(out.end(),b+off,b+off+8);
-  if(!memcmp(b+off,"SHEX",4)){if(done||size%4)return{};std::vector<W>a(size/4);memcpy(a.data(),b+off+8,size);if(!edit_words(a,mb,shutter,bloom,grade))return{};put(out.data()+dst+4,W(a.size()*4));auto p=(const uint8_t*)a.data();out.insert(out.end(),p,p+a.size()*4);done=true;}
+  if(!memcmp(b+off,"SHEX",4)){if(done||size%4)return{};std::vector<W>a(size/4);memcpy(a.data(),b+off+8,size);if(sharp>=0?!sharpen_words(a,sharp):!edit_words(a,mb,shutter,bloom,grade,vector))return{};put(out.data()+dst+4,W(a.size()*4));auto p=(const uint8_t*)a.data();out.insert(out.end(),p,p+a.size()*4);done=true;}
   else out.insert(out.end(),b+off+8,b+off+8+size);
   while(out.size()%4)out.push_back(0);
  }
