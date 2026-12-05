@@ -76,7 +76,7 @@ inline bool edit_words(std::vector<W>&a,bool mb,float shutter,float bloom,int gr
  if(mb&&shutter!=1){mul(temps,6,2,{1,shutter,shutter,1});added=1;edits={{480,483,0x0030801a,2,temps},{515,520,0x0030802a,2,temps}};}
  if(!mb){
   if(bloom!=1){W t=temps+added++;mul(t,1,4,{bloom,1,1,1});edits.push_back({668,673,0x00308006,4,t});}
-  if(grade){W t=temps+added++;mul(t,7,13,grade==1?std::array<float,4>{0.94f,0.99f,1.07f,1}:std::array<float,4>{1.08f,1.04f,0.83f,1});edits.push_back({959,964,0x00308246,13,t});}
+  if(grade){constexpr std::array<float,4> rgb[]={{1,1,1,1},{.94f,.99f,1.07f,1},{1.08f,1.04f,.83f,1},{1,1,1,1},{1.055f,1.015f,.94f,1},{.985f,1,1.035f,1},{.95f,1,1.045f,1}};if(grade<0||grade>6)return false;W t=temps+added++;mul(t,7,13,rgb[grade]);edits.push_back({959,964,0x00308246,13,t});}
  }
  if(!added&&!vector)return false;
  for(auto e:edits){if(e.operand+3>=a.size()||a[e.operand]!=e.token||a[e.operand+1]!=0||a[e.operand+2]!=0||a[e.operand+3]!=e.reg)return false;W len=(a[e.instr]>>24)&127;if(len<3||e.operand+4>e.instr+len)return false;}
@@ -98,9 +98,45 @@ inline bool sharpen_words(std::vector<W>& a,float strength){
  for(size_t i=252;i<=254;i++)a[i]=fp(1.f+0.5f*strength);
  return true;
 }
-inline Bytes patch(const void* raw,size_t n,bool mb,float shutter,float bloom,int grade,bool vector=false,float sharp=-1.f){
+inline int bloom_kind(uint64_t h){
+ switch(h){
+ case 0x899d99d66bc0e513ull:case 0x9561e10064063148ull:case 0xd18c2de424e4638eull:case 0xe57e950f8e0634d4ull:return 3;
+ case 0xa2aa95d68e4b27afull:case 0xdb1867e07038c749ull:return 4;
+ case 0xd48997559fb29408ull:case 0x27273403edf37ae8ull:return 5;
+ default:return -1;
+ }
+}
+inline bool bloom_words(std::vector<W>&a,int kind,float f){
+ if(f==1.f||f<=0.f)return false;
+ size_t decl=0,at=0;std::vector<size_t> operands;W reg=0;
+ if(kind==3||kind==4){
+  decl=kind==3?41:34;at=kind==3?310:216;reg=2;
+  if(a.size()!=(kind==3?1070:976)||a[0]!=0x50051||a[at]!=0x0b000038)return false;
+  operands={at+3,at+7};
+ }else if(kind==5){
+  decl=50;reg=1;at=a.size()==270?113:a.size()==467?310:0;
+  if(!at||a[0]!=0x51||a[at]!=0x09000000)return false;
+  operands={at+5};
+ }else return false;
+ if(a[decl]!=0x02000068||a[decl+1]!=(kind==5?(a.size()==270?2u:5u):9u))return false;
+ const W temp=a[decl+1];
+ for(auto o:operands)if(o+3>=a.size()||a[o]!=0x0030800a||a[o+1]!=0||a[o+2]!=0||a[o+3]!=reg)return false;
+ // Scale native bloomSigma (b0[2].x) or native bloomThreshold (b0[1].x).
+ // Scalar temp.x; preserve the original opcodes, resource bindings and other components.
+ const W mul[]={0x0a000038,0x00100012,temp,0x0030800a,0,0,reg,0x00004001,fp(f)};
+ // Actual instruction length: opcode + 2 dest + 4 CB + 2 scalar immediate = 9.
+ auto prefix=std::vector<W>(std::begin(mul),std::end(mul));prefix[0]=0x09000038;
+ std::sort(operands.rbegin(),operands.rend());
+ for(size_t o:operands){a[o]=0x0010000a;a[o+1]=temp;a.erase(a.begin()+o+2,a.begin()+o+4);}
+ a[at]=(a[at]&~0x7f000000u)|((((a[at]>>24)&127)-2*W(operands.size()))<<24);
+ ++a[decl+1];
+ // insert immediately before first use, after all declarations.
+ a.insert(a.begin()+at,prefix.begin(),prefix.end());a[1]=W(a.size());
+ size_t i=2;while(i<a.size()){size_t len=(a[i]>>24)&127;if((a[i]&2047)==53){if(i+1>=a.size())return false;len=a[i+1];}if(!len||len>a.size()-i)return false;i+=len;}return i==a.size();
+}
+inline Bytes patch(const void* raw,size_t n,bool mb,float shutter,float bloom,int grade,bool vector=false,float sharp=-1.f,int bk=-1,float factor=1.f){
  if(!raw||n<32||n>1024*1024)return{};auto b=(const uint8_t*)raw;
- if(memcmp(b,"DXBC",4)||get(b+24)!=n||fnv(raw,n)!=(sharp>=0?0xb26c5d68456ea670ull:mb?0xbbd6b5af64984179ull:0x95ba586eec699442ull))return{};
+ auto h=fnv(raw,n);if(memcmp(b,"DXBC",4)||get(b+24)!=n||(bk>=0?bloom_kind(h)!=bk:h!=(sharp>=0?0xb26c5d68456ea670ull:mb?0xbbd6b5af64984179ull:0x95ba586eec699442ull)))return{};
  auto old=digest(b+20,n-20);if(memcmp(old.data(),b+4,16))return{};
  W count=get(b+28);if(!count||count>64||32+count*4>n)return{};
  Bytes out(b,b+32+count*4);bool done=false;
@@ -108,7 +144,7 @@ inline Bytes patch(const void* raw,size_t n,bool mb,float shutter,float bloom,in
   W off=get(b+32+4*i);if(off>n-8)return{};W size=get(b+off+4);if(size>n-off-8)return{};
   // Retain all other chunks including original root signature and reflection.
   put(out.data()+32+4*i,W(out.size()));size_t dst=out.size();out.insert(out.end(),b+off,b+off+8);
-  if(!memcmp(b+off,"SHEX",4)){if(done||size%4)return{};std::vector<W>a(size/4);memcpy(a.data(),b+off+8,size);if(sharp>=0?!sharpen_words(a,sharp):!edit_words(a,mb,shutter,bloom,grade,vector))return{};put(out.data()+dst+4,W(a.size()*4));auto p=(const uint8_t*)a.data();out.insert(out.end(),p,p+a.size()*4);done=true;}
+  if(!memcmp(b+off,"SHEX",4)){if(done||size%4)return{};std::vector<W>a(size/4);memcpy(a.data(),b+off+8,size);if(bk>=0?!bloom_words(a,bk,factor):sharp>=0?!sharpen_words(a,sharp):!edit_words(a,mb,shutter,bloom,grade,vector))return{};put(out.data()+dst+4,W(a.size()*4));auto p=(const uint8_t*)a.data();out.insert(out.end(),p,p+a.size()*4);done=true;}
   else out.insert(out.end(),b+off+8,b+off+8+size);
   while(out.size()%4)out.push_back(0);
  }

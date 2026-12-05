@@ -13,11 +13,13 @@ using namespace reshade::api;
 static_assert(RESHADE_API_VERSION==20);
 namespace {
 constexpr int shutter_steps[]={0,25,50,75,100,150,200};
-constexpr int bloom_steps[]={0,50,100,150,200,300};
-std::atomic<int> shutter{2},bloom{2},grade{0},vector_mode{0},sharpen{0};
-std::atomic<unsigned> mb_ready{0},sharp_ready{0};
+constexpr int bloom_steps[]={0,50,75,100,125,150,200,250,300,400,600,800};
+constexpr int grade_count=7, bloom_count=12;
+constexpr int presets[7][3]={{3,3,3},{3,3,3},{3,3,3},{3,3,3},{8,5,2},{9,6,3},{5,5,3}};
+std::atomic<int> shutter{2},bloom{3},grade{0},radius{3},threshold{3},vector_mode{0},sharpen{0};
+std::atomic<unsigned> mb_ready{0},sharp_ready{0},radius_ready{0},threshold_ready{0};
 std::mutex mutex;
-struct variants{int kind=0;std::array<pipeline,21> p{};};
+struct variants{int kind=0;std::array<pipeline,84> p{};};
 std::unordered_map<uint64_t,variants> sets;
 thread_local bool internal=false;
 FILE* grid_logfile=nullptr;
@@ -27,16 +29,23 @@ void save(const char*key,int v){char s[16];snprintf(s,sizeof(s),"%d",v);WritePri
 void overlay(effect_runtime*){
  int s=shutter.load(),b=bloom.load(),g=grade.load();
  char sl[32],bl[32];snprintf(sl,sizeof(sl),"%d%%%%",shutter_steps[s]);snprintf(bl,sizeof(bl),"%d%%%%",bloom_steps[b]);
- ImGui::TextUnformatted("Native graphics — experimental v0.3");
+ ImGui::TextUnformatted("Native graphics — experimental v0.4");
  int vm=vector_mode.load(),sh=sharpen.load();
  if(ImGui::Combo("Motion blur",&vm,"Original\0Vector Motion Blur (32 samples)\0")){vector_mode.store(vm);save("Vector",vm);}
  char sf[16];snprintf(sf,sizeof(sf),"%d%%%%",sh*10);
  if(ImGui::SliderInt("Custom sharpening",&sh,0,20,sf)){sharpen.store(sh);save("Sharpening",sh*10);}
  ImGui::Text("Vector variants: %u | Sharpen variants: %u",mb_ready.load(),sharp_ready.load());
  if(ImGui::SliderInt("Shutter speed",&s,0,6,sl)){shutter.store(s);save("ShutterSpeed",shutter_steps[s]);}
- if(ImGui::SliderInt("Bloom intensity",&b,0,5,bl)){bloom.store(b);save("Bloom",bloom_steps[b]);}
- if(ImGui::Combo("Atmosphere",&g,"Original\0Cold Motorsport\0Rockport 2005 (tint preview)\0")){grade.store(g);save("Grade",g);}
- if(ImGui::Button("Restore defaults")){shutter.store(2);bloom.store(2);grade.store(0);vector_mode.store(0);sharpen.store(0);save("Vector",0);save("Sharpening",0);save("ShutterSpeed",50);save("Bloom",100);save("Grade",0);}
+ if(ImGui::SliderInt("Bloom intensity",&b,0,11,bl)){bloom.store(b);save("Bloom",bloom_steps[b]);}
+ const char* grade_names="Original\0Cold Motorsport\0Rockport 2005\0Natural Broadcast\0Cinematic Golden Hour\0Cinematic Night\0Realistic Rain\0";
+ if(ImGui::Combo("Apply visual preset",&g,grade_names)){grade.store(g);bloom.store(presets[g][0]);radius.store(presets[g][1]);threshold.store(presets[g][2]);save("Grade",g);save("Bloom",bloom_steps[presets[g][0]]);save("Radius",bloom_steps[presets[g][1]]);save("Threshold",bloom_steps[presets[g][2]]);}
+ g=grade.load();if(ImGui::Combo("Colour grade",&g,grade_names)){grade.store(g);save("Grade",g);}
+ int r=radius.load(),t=threshold.load();char rl[32],tl[32];snprintf(rl,sizeof(rl),"%d%%%%",bloom_steps[r]);snprintf(tl,sizeof(tl),"%d%%%%",bloom_steps[t]);
+ if(ImGui::SliderInt("Bloom radius (sigma)",&r,1,9,rl)){radius.store(r);save("Radius",bloom_steps[r]);}
+ if(ImGui::SliderInt("Bloom threshold",&t,1,9,tl)){threshold.store(t);save("Threshold",bloom_steps[t]);}
+ ImGui::Text("Radius variants: %u | Threshold variants: %u",radius_ready.load(),threshold_ready.load());
+ ImGui::TextUnformatted("Grade is RGB balance preview; streaks, lens flare, AO and fog not yet mapped.");
+ if(ImGui::Button("Restore defaults")){shutter.store(2);bloom.store(3);radius.store(3);threshold.store(3);grade.store(0);save("Radius",100);save("Threshold",100);vector_mode.store(0);sharpen.store(0);save("Vector",0);save("Sharpening",0);save("ShutterSpeed",50);save("Bloom",100);save("Grade",0);}
  ImGui::TextUnformatted("Original = stock sampling; Vector = native velocity, 32 taps. Missing variants fall back to stock.");
  ImGui::Separator();
  ImGui::TextUnformatted("Temporal upscaling (experimental)");
@@ -54,18 +63,19 @@ void init_pipeline(device*dev,pipeline_layout layout,uint32_t count,const pipeli
  for(uint32_t i=0;i<count;i++){
   if((subs[i].type!=pipeline_subobject_type::compute_shader&&subs[i].type!=pipeline_subobject_type::pixel_shader)||subs[i].count!=1||!subs[i].data)continue;
   auto d=*static_cast<const shader_desc*>(subs[i].data);if(!d.code||!d.code_size)continue;
-  auto h=grid::fnv(d.code,d.code_size);bool mb=h==0xbbd6b5af64984179ull, sharp=h==0xb26c5d68456ea670ull;if(!mb&&!sharp&&h!=0x95ba586eec699442ull)continue;
-  variants v;v.kind=mb?1:sharp?2:0;std::vector<pipeline_subobject> copy(subs,subs+count);internal=true;int ok=0,attempted=0;
-  for(int k=0;k<(mb?14:sharp?21:18);k++){
-   int s=mb?k%7:2,b=mb||sharp?2:k%6,g=mb||sharp?0:k/6;
-   if(!sharp&&s==2&&b==2&&g==0&&(!mb||k<7))continue;
+  auto h=grid::fnv(d.code,d.code_size);bool mb=h==0xbbd6b5af64984179ull, sharp=h==0xb26c5d68456ea670ull;int bk=grid::bloom_kind(h);if(!mb&&!sharp&&bk<0&&h!=0x95ba586eec699442ull)continue;
+  variants v;v.kind=mb?1:sharp?2:bk>=0?bk:0;std::vector<pipeline_subobject> copy(subs,subs+count);internal=true;int ok=0,attempted=0;
+  for(int k=0;k<(mb?14:sharp?21:bk>=0?10:84);k++){
+   int s=mb?k%7:2,b=mb||sharp||bk>=0?3:k%12,g=mb||sharp||bk>=0?0:k/12;
+   if(bk>=0&&(k==0||k==3))continue;
+   if(bk<0&&!sharp&&s==2&&b==3&&g==0&&(!mb||k<7))continue;
    if(sharp&&k==10)continue; // 100% is stock copy kernel
    ++attempted;
-   auto bytes=grid::patch(d.code,d.code_size,mb,shutter_steps[s]/50.f,bloom_steps[b]/100.f,g,mb&&k>=7,sharp?k/10.f:-1.f);
+   auto bytes=grid::patch(d.code,d.code_size,mb,shutter_steps[s]/50.f,bloom_steps[b]/100.f,g,mb&&k>=7,sharp?k/10.f:-1.f,bk,bk>=0?bloom_steps[k]/100.f:1.f);
    if(bytes.empty())continue;
    ID3DBlob* dis=nullptr;HRESULT hr=D3DDisassemble(bytes.data(),bytes.size(),0,nullptr,&dis);if(dis)dis->Release();if(FAILED(hr))continue;
    shader_desc replacement=d;replacement.code=bytes.data();replacement.code_size=bytes.size();replacement.entry_point=nullptr;copy[i].data=&replacement;
-   if(dev->create_pipeline(layout,count,copy.data(),&v.p[k])){++ok;if(mb&&k>=7)++mb_ready;if(sharp)++sharp_ready;}else v.p[k]={};
+   if(dev->create_pipeline(layout,count,copy.data(),&v.p[k])){++ok;if(mb&&k>=7)++mb_ready;if(sharp)++sharp_ready;if(bk==3||bk==4)++radius_ready;if(bk==5)++threshold_ready;}else v.p[k]={};
   }
   internal=false;
   std::lock_guard<std::mutex> lock(mutex);sets[orig.handle]=v;
@@ -80,18 +90,20 @@ void destroy_pipeline(device*dev,pipeline p){
 void bind(command_list*cl,pipeline_stage stages,pipeline p){
  if(internal||cl->get_device()->get_api()!=device_api::d3d12||!(uint32_t(stages)&(uint32_t(pipeline_stage::compute_shader)|uint32_t(pipeline_stage::pixel_shader))))return;
  pipeline target{};
- {std::lock_guard<std::mutex>lock(mutex);auto i=sets.find(p.handle);if(i==sets.end())return;auto& v=i->second;int index=v.kind==1?shutter.load()+7*vector_mode.load():v.kind==2?sharpen.load():grade.load()*6+bloom.load();target=v.p[index];if(!target.handle&&v.kind==1&&index>=7)target=v.p[index-7];}
+ {std::lock_guard<std::mutex>lock(mutex);auto i=sets.find(p.handle);if(i==sets.end())return;auto& v=i->second;int index=v.kind==1?shutter.load()+7*vector_mode.load():v.kind==2?sharpen.load():v.kind==3||v.kind==4?radius.load():v.kind==5?threshold.load():grade.load()*12+bloom.load();target=v.p[index];if(!target.handle&&v.kind==1&&index>=7)target=v.p[index-7];}
  if(target.handle){internal=true;cl->bind_pipeline(stages,target);internal=false;}
 }
 }
-extern "C" __declspec(dllexport) const char* NAME="GRID Legends Enhanced v0.3";
+extern "C" __declspec(dllexport) const char* NAME="GRID Legends Enhanced v0.4";
 extern "C" __declspec(dllexport) const char* DESCRIPTION="Native compute shader shutter, bloom and atmospheric tint experiments";
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE a,HMODULE r){
  if(!reshade::register_addon(a,r))return false;
  fopen_s(&grid_logfile,"GRIDLegendsEnhanced.log","w");
  shutter.store(nearest(GetPrivateProfileIntA("Graphics","ShutterSpeed",50,ini),shutter_steps,7));
- bloom.store(nearest(GetPrivateProfileIntA("Graphics","Bloom",100,ini),bloom_steps,6));
- grade.store(std::clamp(int(GetPrivateProfileIntA("Graphics","Grade",0,ini)),0,2));
+ bloom.store(nearest(GetPrivateProfileIntA("Graphics","Bloom",100,ini),bloom_steps,12));
+ radius.store(std::clamp(nearest(GetPrivateProfileIntA("Graphics","Radius",100,ini),bloom_steps,12),1,9));
+ threshold.store(std::clamp(nearest(GetPrivateProfileIntA("Graphics","Threshold",100,ini),bloom_steps,12),1,9));
+ grade.store(std::clamp(int(GetPrivateProfileIntA("Graphics","Grade",0,ini)),0,6));
  vector_mode.store(GetPrivateProfileIntA("Graphics","Vector",0,ini)!=0);
  sharpen.store(std::clamp(int(GetPrivateProfileIntA("Graphics","Sharpening",0,ini))/10,0,20));
  grid_upscale::init();
