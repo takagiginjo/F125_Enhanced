@@ -1,4 +1,4 @@
-// GRID Career Runtime Probe v0.1: offline, read-only, no injection or hooks.
+// GRID Career Runtime Probe v0.2: offline, read-only, no injection or hooks.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -41,21 +41,24 @@ unsigned char lower(unsigned char c){return c>='A'&&c<='Z'?c+32:c;}
 struct Pattern{const char* name;std::vector<unsigned char> bytes;bool wide;};
 std::vector<Pattern> patterns(){
  std::vector<Pattern> p;
- for(auto s:{"mckane","manzi","ravenwest","teammate","team_mate","driver_profile","driver_id","driverid","entrant_id","roster"}){
+ for(auto s:{"mckane","manzi","nathan mckane","valentin manzi","ai.force_teammate_id","force_teammate_id","driver_profile","driver_id","driverid","entrant_id","roster"}){
   for(bool wide:{false,true}){Pattern x{s,{},wide};for(const char* c=s;*c;++c){x.bytes.push_back(*c);if(wide)x.bytes.push_back(0);}p.push_back(std::move(x));}
  }
  return p;
 }
 bool letter(unsigned char c){c=lower(c);return c>='a'&&c<='z';}
+bool ident(unsigned char c){return letter(c)||c=='_'||(c>='0'&&c<='9');}
 bool word(const std::vector<unsigned char>&b,size_t n,size_t i,const Pattern&p){
  const size_t len=p.bytes.size();if(i+len>n)return false;
+ const bool name=std::strcmp(p.name,"mckane")==0||std::strcmp(p.name,"manzi")==0||std::strcmp(p.name,"nathan mckane")==0||std::strcmp(p.name,"valentin manzi")==0;
+ auto boundary=[&](unsigned char c){return name?ident(c):letter(c);};
  for(size_t j=0;j<len;++j)if(lower(b[i+j])!=p.bytes[j])return false;
  if(p.wide){
-  if(i>=2&&b[i-1]==0&&letter(b[i-2]))return false;
-  if(i+len+1<n&&b[i+len+1]==0&&letter(b[i+len]))return false;
+  if(i>=2&&b[i-1]==0&&boundary(b[i-2]))return false;
+  if(i+len+1<n&&b[i+len+1]==0&&boundary(b[i+len]))return false;
  }else{
-  if(i&&letter(b[i-1]))return false;
-  if(i+len<n&&letter(b[i+len]))return false;
+  if(i&&boundary(b[i-1]))return false;
+  if(i+len<n&&boundary(b[i+len]))return false;
  }
  return true;
 }
@@ -110,14 +113,14 @@ int wmain(int argc,wchar_t**argv){
    bytes+=std::min(got,size);
    const size_t limit=std::min(got,size);
    for(size_t i=0;i<limit&&hits<max_hits;++i){
-    unsigned char c=lower(buf[i]);if(c!='m'&&c!='r'&&c!='t'&&c!='d'&&c!='e')continue;
+    unsigned char c=lower(buf[i]);if(c!='m'&&c!='r'&&c!='t'&&c!='d'&&c!='e'&&c!='a'&&c!='f'&&c!='n'&&c!='v')continue;
     for(size_t k=0;k<pats.size()&&hits<max_hits;++k){
-     const auto&p=pats[k];if(counts[k]>=75||p.bytes[0]!=c||!word(buf,got,i,p))continue;
+     const auto&p=pats[k];if(counts[k]>=(k>=8&&k<12?150u:75u)||p.bytes[0]!=c||!word(buf,got,i,p))continue;
      auto at=base+off+i;auto alloc=reinterpret_cast<uintptr_t>(m.AllocationBase);
      out<<p.name<<'\t'<<(p.wide?"utf16le":"ascii")<<"\t0x"<<hex(at)<<"\t0x"<<hex(alloc)<<"\t0x"<<hex(at-alloc)<<'\t'<<(m.Type==MEM_PRIVATE?"private":"mapped")<<'\t'<<context(buf,got,i,p)<<'\t';
      // Candidate small integers only for actual surname anchors, not
      // a guessed ID. Report offsets relative to anchor, never raw pointers.
-     if(k<4){for(int delta=-32;delta<=32;delta+=4){
+     if(k<8){for(int delta=-32;delta<=32;delta+=4){
        if(delta>=0&&size_t(delta)<p.bytes.size())continue;
        int64_t j=int64_t(i)+delta;if(j<0||uint64_t(j)+4>got)continue;
        uint32_t v;std::memcpy(&v,buf.data()+j,4);if(v>0&&v<=1000000)out<<delta<<':'<<v<<';';

@@ -8,3 +8,6 @@ set_target_properties(GRIDLegendsProbe PROPERTIES PREFIX "" SUFFIX ".addon64")
 
 add_executable(GRIDCareerRuntimeProbe career_runtime.cpp)
 target_compile_features(GRIDCareerRuntimeProbe PRIVATE cxx_std_17)
+
+add_executable(GRIDCameraRuntimeProbe camera_runtime.cpp)
+target_compile_features(GRIDCameraRuntimeProbe PRIVATE cxx_std_17)
