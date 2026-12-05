@@ -31,7 +31,7 @@ jobs:
         run: cmake --build grid-enhanced-build --config Release
       - uses: actions/upload-artifact@v4
         with:
-          name: GRIDLegendsEnhanced-v0.4-atmosphere
+          name: GRIDLegendsEnhanced-v0.4.1-white-balance
           path: |
             grid-enhanced-build/Release/GRIDLegendsEnhanced.addon64
             grid-enhanced/GRIDLegendsEnhanced.ini
