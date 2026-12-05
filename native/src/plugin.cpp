@@ -30,11 +30,11 @@ static unsigned seen_revision=0;
 struct Controller {
  Profile applied=Profile::Native;
  int car=-1;
- unsigned supported=0, verified=0, level=0;
+ unsigned supported=0, verified=0, readable=0, attempted=0, level=0;
  std::vector<std::pair<const char*,float>> targets;
  double retry=0;
  std::vector<live::Layer> layers;
- void clear(){layers.clear();targets.clear();supported=verified=0;car=-1;applied=Profile::Native;retry=0;}
+ void clear(){layers.clear();targets.clear();supported=verified=readable=attempted=0;car=-1;applied=Profile::Native;retry=0;}
 };
 static Controller teammate,nemesis;
 static double elapsed=0, heartbeat=0;
@@ -103,15 +103,21 @@ static constexpr Spec calm[]={
  {"ai.overtake.close_range_car_lengths_to_start_overtake",1.3f,1.0f}
 };
 static void add(Controller &ctl,const live::Car &car,const Spec &s,unsigned level){
- auto before=car.get(s.key);
- if(!before||!std::isfinite(*before)){
-  swofty::log("[toe] unavailable %s (no verified read)",s.key);return;
- }
+ // The AI fields are layer-only. A layer can be accepted while get()
+ // is unavailable; the SDK owns field validation, readiness and restoration.
+ ++ctl.attempted;
+ auto id=live::field(s.key);
+ if(!id){swofty::log("[toe] field lookup unavailable car=%u key=%s",car.index(),s.key);return;}
+ auto before=car.get(*id);
  const float target=s.gentle+(s.hard-s.gentle)*(float(level)*0.5f);
- auto layer=live::Layer::set(live::Cars::car(car),s.key,target);
- if(!layer.ok()){swofty::log("[toe] unavailable layer %s code=%d",s.key,int(layer.result()));return;}
- auto actual=car.get(s.key);
- swofty::log("[toe] layer car=%u %s base=%.3f target=%.3f readback=%.3f",car.index(),s.key,*before,target,actual?*actual:-1.f);
+ // Explicit per-car orders override lower-priority general racecraft layers
+ // only while held. Clearing this controller reveals the other layers.
+ auto layer=live::Layer::set(live::Cars::car(car),s.key,target,10);
+ if(!layer.ok()){
+  swofty::log("[toe] layer refused car=%u key=%s field=%u pre_read=%d code=%d",car.index(),s.key,unsigned(*id),int(before.has_value()),int(layer.result()));return;
+ }
+ auto actual=car.get(*id);
+ swofty::log("[toe] layer registered car=%u key=%s field=%u pre_read=%d base=%.3f target=%.3f readback=%d value=%.3f priority=10",car.index(),s.key,unsigned(*id),int(before.has_value()),before.value_or(-1.f),target,int(actual.has_value()),actual.value_or(-1.f));
  ctl.layers.emplace_back(std::move(layer));ctl.targets.emplace_back(s.key,target);++ctl.supported;
 }
 static void apply(Controller &ctl,const live::Car &car,Profile profile,unsigned level){
@@ -123,7 +129,7 @@ static void apply(Controller &ctl,const live::Car &car,Profile profile,unsigned 
 }
 static void maintain(Controller &ctl,const live::Car &car,Profile profile,unsigned level){
  if(profile==Profile::Native){ctl.clear();return;}
- if(ctl.car!=int(car.index())||ctl.applied!=profile||ctl.level!=level||(ctl.supported==0&&ctl.retry>=5.0))
+ if(ctl.car!=int(car.index())||ctl.applied!=profile||ctl.level!=level||(ctl.supported==0&&ctl.retry>=15.0))
   apply(ctl,car,profile,level);
 }
 static bool max_driver(const std::string &p){
@@ -162,9 +168,15 @@ static void idle(const char* why){
  release();mfd::set_tone("nemesis",mfd::Tone::amber);status(why,mfd::Tone::amber);
 }
 static void verify(Controller &ctl,const live::Car &car){
- unsigned matched=0;
- for(const auto& t:ctl.targets){auto v=car.get(t.first);if(v&&std::isfinite(*v)&&std::abs(*v-t.second)<=0.01f*std::max(1.f,std::abs(t.second)))++matched;}
- if(matched!=ctl.verified){ctl.verified=matched;swofty::log("[toe] readback car=%u verified=%u accepted=%u",car.index(),matched,ctl.supported);}
+ unsigned matched=0,readable=0;
+ for(const auto& t:ctl.targets){
+  auto v=car.get(t.first);
+  if(v&&std::isfinite(*v)){++readable;
+   const float target=(std::strcmp(t.first,"ai.space_seeking.car_in_front_needed")==0||std::strcmp(t.first,"ai.space_seeking.total_queue_needed")==0)?std::round(t.second):t.second;
+   if(std::abs(*v-target)<=0.01f*std::max(1.f,std::abs(target)))++matched;
+  }
+ }
+ if(matched!=ctl.verified||readable!=ctl.readable){ctl.verified=matched;ctl.readable=readable;swofty::log("[toe] readback car=%u verified=%u readable=%u accepted=%u attempted=%u",car.index(),matched,readable,ctl.supported,ctl.attempted);}
 }
 static void tick(double dt,void*){
  std::lock_guard<std::recursive_mutex> guard(controller_lock);
@@ -235,8 +247,8 @@ static void tick(double dt,void*){
   maintain(teammate,*mi,profile,level);verify(teammate,*mi);
   if(profile==Profile::Native)status(requested==Mode::Native?"ORDRES NATIFS":"AUTO - LIBRE");
   else if(!teammate.supported)status("CHAMPS INDISPO",mfd::Tone::amber);
-  else if(!teammate.verified)status("ATTENTE ECRITURE",mfd::Tone::amber);
-  else {char label[17];std::snprintf(label,sizeof(label),"%s %u/%u",pname(profile),teammate.verified,teammate.supported);status(label,teammate.verified==teammate.supported?mfd::Tone::green:mfd::Tone::amber);}
+  else if(!teammate.verified){char label[17];std::snprintf(label,sizeof(label),"COUCHE %u/%u",teammate.supported,teammate.attempted);status(label,mfd::Tone::amber);}
+  else {char label[17];std::snprintf(label,sizeof(label),"%s %u/%u",pname(profile),teammate.verified,teammate.attempted);status(label,teammate.verified==teammate.attempted?mfd::Tone::green:mfd::Tone::amber);}
  }else{teammate.clear();status("EQUIPIER ABSENT",mfd::Tone::amber);}
  auto rc=valid(maxidx);auto ri=findcar(maxidx);
  if(rivalmode&&maxidx!=mate&&rc&&ri!=roster.end()){
@@ -255,7 +267,7 @@ SWOFTY_ON_LOAD {
  ev::subscribe("pause",pause_cb);ev::subscribe("resume",resume_cb);
  ev::on<mfd::events::Row>().after(row);
  auto t=ev::on_frame(tick);
- swofty::log("[toe] v0.3.0 loaded | session=%s race=%s end=%s unload=%s tick=%s | experimental racecraft only",
+ swofty::log("[toe] v0.3.1 loaded | session=%s race=%s end=%s unload=%s tick=%s | experimental racecraft only",
  ev::name(a),ev::name(b),ev::name(c),ev::name(d),ev::name(t));
 }
 SWOFTY_ADDON()

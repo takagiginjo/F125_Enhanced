@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "takagi.team-orders-enhanced",
   "name": "Team Orders Enhanced",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "author": "Takagi",
   "description": "Consignes persistantes et Nemesis Max Verstappen. Offline racecraft; compatible layout for original Team Orders.",
   "kind": [

@@ -1,4 +1,4 @@
-# Team Orders Enhanced v0.3.0 (experimental)
+# Team Orders Enhanced v0.3.1 (experimental)
 Offline races only. Independent public SDK implementation. Graphics main branch unchanged.
 
 Install the artifact's takagi.team-orders-enhanced folder as a Swofty addon and rebuild the profile. To retain Jonno's original commands, enable his addon separately. This release moves our four French controls to the native CAR SETTINGS MFD page: ORDRE EQUIPIER, AGRESSIVITE, NEMESIS MAX, ETAT EQUIPIER. The pinned launcher allows only one owner of its custom page, and at most four addon rows on car settings; other car-settings addons can consume those slots. Check that all four rows appear. Original addon translation is not included; its original pit, yield, fuel and ERS functions are not copied or reimplemented.
@@ -11,3 +11,6 @@ Test offline GP: NATIF + original orders, then AUTO/ATTAQUE, then Max on a diffe
 
 ## v0.3
 Session entry arms controller; native race type, running player, HUD, flags and progress gate activation even if race.start is missed. Uses native vehicle IDs (not UDP participant indices). Team identity from verified detail or matching native team badge; Max from native name or verified driver identity. Readback counts distinguish accepted layers from verified values. MFD confirmation is non-modal in ETAT EQUIPIER, no blocking popup. First-lap activation without start event/lights waits for next lap. Unknown data stays inactive. Test runtime; no guarantee of individual SDK field support.
+
+## v0.3.1
+The SDK AI fields accept per-car layers independently of an initial read. Register documented SET layers even when get() is unavailable; do not bypass SDK field/readiness validation. Priority 10 intentionally overrides lower-priority layers for the selected car while the order is held, and release restores composition. No global targets, raw offsets or direct writes. Log field lookup, registration result, optional pre-read and readback separately. COUCHE n/m (amber) means registered, not verified; green profile n/m only when all requested values match. Partial acceptance/readback stays amber. Failed registration retries every 15 seconds. The SDK can still refuse unsupported fields or defer application. Runtime validation required. For a clean test disable other AI behaviour mods temporarily, not required for installation.
