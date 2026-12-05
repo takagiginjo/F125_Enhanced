@@ -1,0 +1,30 @@
+name: Team Orders Enhanced Windows
+on:
+  push:
+    branches: [team-orders-enhanced]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test decision policy
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -I native/src native/src/policy_test.cpp -o /tmp/toe-policy
+          /tmp/toe-policy
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.15.2
+      - name: Fetch pinned public SDK
+        run: git clone --depth 1 --branch v1.10.109 https://github.com/Swofty-Developments/SwoftyLauncher.git sdk
+      - name: Build Windows DLL
+        run: |
+          mkdir -p package/takagi.team-orders-enhanced/native
+          zig c++ -target x86_64-windows-gnu -std=c++23 -O2 -Wall -Wextra -I sdk/packages/sdk/include -shared -s native/src/plugin.cpp -o package/takagi.team-orders-enhanced/native/team_orders_enhanced.dll
+          cp swofty.json package/takagi.team-orders-enhanced/
+          cp README.md package/takagi.team-orders-enhanced/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TeamOrdersEnhanced-v0.1.0-experimental
+          path: package/
+          if-no-files-found: error

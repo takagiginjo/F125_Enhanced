@@ -1,2 +1,0 @@
-# v0.4.7 experimental
-Native CAS remains bypassed. Independent contrast-limited luma sharpening in the replacement compute pass: 0–100, steps of 10, default 0. Nonzero values add texture reads. Lighting diagnostic counters report known shader binds and replacement availability, not proof of visual impact. Motion blur and lighting patch behavior otherwise unchanged; further rejection work needs captures. Compile and runtime pending.

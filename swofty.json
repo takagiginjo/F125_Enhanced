@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "id": "takagi.team-orders-enhanced",
+  "name": "Team Orders Enhanced",
+  "version": "0.1.0",
+  "author": "Takagi",
+  "description": "Consignes d'équipe et rivalité autonome. Experimental per-car AI racecraft for offline races.",
+  "kind": [
+    "native",
+    "ui"
+  ],
+  "compat": {
+    "game": "f1_25",
+    "launcher": ">=1.10.87"
+  },
+  "experimental_features": [
+    "telemetry"
+  ],
+  "hud": {
+    "mfd_page": {
+      "title": "CONSIGNES EQUIPE"
+    },
+    "mfd_rows": [
+      {
+        "id": "order",
+        "page": "addon",
+        "label": "ORDRE EQUIPIER",
+        "values": [
+          "AUTO",
+          "ATTAQUE",
+          "DEFENSE",
+          "CALME",
+          "NATIF"
+        ],
+        "default": 0
+      },
+      {
+        "id": "aggression",
+        "page": "addon",
+        "label": "AGRESSIVITE",
+        "values": [
+          "MODEREE",
+          "FORTE",
+          "MAXIMALE"
+        ],
+        "default": 1
+      },
+      {
+        "id": "status",
+        "page": "addon",
+        "label": "ETAT EQUIPIER",
+        "values": [
+          "ATTENTE"
+        ],
+        "read_only": true
+      }
+    ]
+  },
+  "operations": {
+    "native": [
+      {
+        "dll": "native/team_orders_enhanced.dll"
+      }
+    ]
+  }
+}
