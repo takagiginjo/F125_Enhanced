@@ -26,4 +26,9 @@ int main(){
  assert(nemesis_strength(1,false,true)==1);
  assert(nemesis_strength(1,true,true)==2);
  assert(nemesis_strength(2,false,false)==2);
+ s={};s.eligible=true;s.front=true;s.queue=true;
+ assert(nemesis_decide(2,s,false,false)==Profile::Attack);
+ s.behind=true;assert(nemesis_decide(2,s,false,false)==Profile::Battle);
+ s.front=false;s.queue=false;assert(nemesis_decide(2,s,false,false)==Profile::Defend);
+ assert(decide(Mode::Native,s)==Profile::Native);
 }
