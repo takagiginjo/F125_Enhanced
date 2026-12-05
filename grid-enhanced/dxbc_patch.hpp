@@ -1,0 +1,69 @@
+#pragma once
+#include <cstdint>
+#include <cstring>
+#include <vector>
+#include <array>
+#include <cmath>
+#include <algorithm>
+namespace grid {
+using W=uint32_t;
+using Bytes=std::vector<uint8_t>;
+inline uint64_t fnv(const void *p,size_t n){uint64_t h=14695981039346656037ull;auto b=(const uint8_t*)p;while(n--){h^=*b++;h*=1099511628211ull;}return h;}
+inline W get(const uint8_t*p){W x;memcpy(&x,p,4);return x;}
+inline void put(uint8_t*p,W x){memcpy(p,&x,4);}
+inline W fp(float x){W v;memcpy(&v,&x,4);return v;}
+inline W rol(W x,unsigned s){return (x<<s)|(x>>(32-s));}
+// MD5 compression with the DXBC retail final-block layout. Layout reference:
+// Microsoft DirectXShaderCompiler lib/DxilHash/DxilHash.cpp, ComputeHashRetail.
+// Independently expressed compression; not a cryptographic security check.
+inline std::array<W,4> digest(const uint8_t* b,size_t n){
+ std::array<W,4> st={0x67452301,0xefcdab89,0x98badcfe,0x10325476};
+ static const auto k=[](){std::array<W,64>a{};for(int i=0;i<64;i++)a[i]=W(std::abs(std::sin(double(i+1)))*4294967296.0);return a;}();
+ const unsigned shifts[16]={7,12,17,22,5,9,14,20,4,11,16,23,6,10,15,21};
+ auto block=[&](const uint8_t*p){W w[16];memcpy(w,p,64);W a=st[0],bb=st[1],c=st[2],d=st[3];for(unsigned i=0;i<64;i++){W f,g;if(i<16){f=(bb&c)|(~bb&d);g=i;}else if(i<32){f=(d&bb)|(~d&c);g=(5*i+1)%16;}else if(i<48){f=bb^c^d;g=(3*i+5)%16;}else{f=c^(bb|~d);g=7*i%16;}W v=bb+rol(a+f+k[i]+w[g],shifts[(i/16)*4+i%4]);a=d;d=c;c=bb;bb=v;}st[0]+=a;st[1]+=bb;st[2]+=c;st[3]+=d;};
+ size_t rem=n%64,full=n-rem;for(size_t i=0;i<full;i+=64)block(b+i);
+ uint8_t tail[64]{};if(rem>=56){memcpy(tail,b+full,rem);tail[rem]=0x80;block(tail);memset(tail,0,64);}else{memcpy(tail+4,b+full,rem);tail[4+rem]=0x80;}
+ put(tail,W(n*8));put(tail+60,W(1|n*2));block(tail);return st;
+}
+struct Edit {size_t instr,operand;W token,reg,temp;};
+inline bool edit_words(std::vector<W>&a,bool mb,float shutter,float bloom,int grade){
+ const size_t decl=mb?47:101,first=mb?53:107;
+ const W temps=mb?8:10;
+ if(a.size()!=(mb?1919:981)||a[0]!=0x50051||a[1]!=a.size()||a[decl]!=0x02000068||a[decl+1]!=temps)return false;
+ std::vector<Edit> edits;
+ std::vector<W> prefix;
+ auto mul=[&](W temp,W mask,W reg,std::array<float,4> scale){
+  const W v[]={0x0c000038,0x00100002u|(mask<<4),temp,0x00308e46,0,0,reg,0x00004002,fp(scale[0]),fp(scale[1]),fp(scale[2]),fp(scale[3])};
+  prefix.insert(prefix.end(),std::begin(v),std::end(v));
+ };
+ W added=0;
+ if(mb&&shutter!=1){mul(temps,6,2,{1,shutter,shutter,1});added=1;edits={{480,483,0x0030801a,2,temps},{515,520,0x0030802a,2,temps}};}
+ if(!mb){
+  if(bloom!=1){W t=temps+added++;mul(t,1,4,{bloom,1,1,1});edits.push_back({668,673,0x00308006,4,t});}
+  if(grade){W t=temps+added++;mul(t,7,13,grade==1?std::array<float,4>{0.94f,0.99f,1.07f,1}:std::array<float,4>{1.08f,1.04f,0.83f,1});edits.push_back({959,964,0x00308246,13,t});}
+ }
+ if(!added)return false;
+ for(auto e:edits){if(e.operand+3>=a.size()||a[e.operand]!=e.token||a[e.operand+1]!=0||a[e.operand+2]!=0||a[e.operand+3]!=e.reg)return false;W len=(a[e.instr]>>24)&127;if(len<3||e.operand+4>e.instr+len)return false;}
+ // Descending offsets keep the exact captured instruction anchors valid.
+ std::sort(edits.begin(),edits.end(),[](auto x,auto y){return x.operand>y.operand;});
+ for(auto e:edits){W len=(a[e.instr]>>24)&127;a[e.instr]=(a[e.instr]&~0x7f000000u)|((len-2)<<24);a[e.operand]=0x00100000u|(e.token&0xfffu);a[e.operand+1]=e.temp;a.erase(a.begin()+e.operand+2,a.begin()+e.operand+4);}
+ a[decl+1]=temps+added;a.insert(a.begin()+first,prefix.begin(),prefix.end());a[1]=W(a.size());
+ size_t i=2;while(i<a.size()){W op=a[i]&2047;size_t len=(a[i]>>24)&127;if(op==53){if(i+1>=a.size())return false;len=a[i+1];}if(!len||len>a.size()-i)return false;i+=len;}return i==a.size();
+}
+inline Bytes patch(const void* raw,size_t n,bool mb,float shutter,float bloom,int grade){
+ if(!raw||n<32||n>1024*1024)return{};auto b=(const uint8_t*)raw;
+ if(memcmp(b,"DXBC",4)||get(b+24)!=n||fnv(raw,n)!=(mb?0xbbd6b5af64984179ull:0x95ba586eec699442ull))return{};
+ auto old=digest(b+20,n-20);if(memcmp(old.data(),b+4,16))return{};
+ W count=get(b+28);if(!count||count>64||32+count*4>n)return{};
+ Bytes out(b,b+32+count*4);bool done=false;
+ for(W i=0;i<count;i++){
+  W off=get(b+32+4*i);if(off>n-8)return{};W size=get(b+off+4);if(size>n-off-8)return{};
+  // Retain all other chunks including original root signature and reflection.
+  put(out.data()+32+4*i,W(out.size()));size_t dst=out.size();out.insert(out.end(),b+off,b+off+8);
+  if(!memcmp(b+off,"SHEX",4)){if(done||size%4)return{};std::vector<W>a(size/4);memcpy(a.data(),b+off+8,size);if(!edit_words(a,mb,shutter,bloom,grade))return{};put(out.data()+dst+4,W(a.size()*4));auto p=(const uint8_t*)a.data();out.insert(out.end(),p,p+a.size()*4);done=true;}
+  else out.insert(out.end(),b+off+8,b+off+8+size);
+  while(out.size()%4)out.push_back(0);
+ }
+ if(!done)return{};put(out.data()+24,W(out.size()));auto sum=digest(out.data()+20,out.size()-20);memcpy(out.data()+4,sum.data(),16);return out;
+}
+}

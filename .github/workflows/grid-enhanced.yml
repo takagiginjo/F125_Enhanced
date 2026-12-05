@@ -1,0 +1,27 @@
+name: Windows GRID Legends Enhanced
+on:
+  workflow_dispatch:
+  push:
+    branches: [grid-legends-probe]
+    paths: ['grid-enhanced/**', '.github/workflows/grid-enhanced.yml']
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch SDK
+        run: |
+          git clone --depth 1 --branch v6.8.0 https://github.com/crosire/reshade.git sdk
+          git -C sdk submodule update --init deps/imgui
+      - name: Configure
+        run: cmake -S grid-enhanced -B grid-enhanced-build -A x64 "-DRESHADE_INCLUDE=${{ github.workspace }}/sdk/include"
+      - name: Build
+        run: cmake --build grid-enhanced-build --config Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GRIDLegendsEnhanced-v0.1-experimental
+          path: |
+            grid-enhanced-build/Release/GRIDLegendsEnhanced.addon64
+            grid-enhanced/GRIDLegendsEnhanced.ini
+            grid-enhanced/README.md
+          if-no-files-found: error

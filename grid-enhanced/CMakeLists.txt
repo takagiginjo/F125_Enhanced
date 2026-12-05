@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.20)
+project(GRIDLegendsEnhanced LANGUAGES CXX)
+set(RESHADE_INCLUDE "" CACHE PATH "ReShade SDK include directory")
+add_library(GRIDLegendsEnhanced SHARED enhanced.cpp)
+target_include_directories(GRIDLegendsEnhanced PRIVATE "${RESHADE_INCLUDE}" "${RESHADE_INCLUDE}/../deps/imgui")
+target_compile_features(GRIDLegendsEnhanced PRIVATE cxx_std_17)
+target_link_libraries(GRIDLegendsEnhanced PRIVATE d3dcompiler)
+set_target_properties(GRIDLegendsEnhanced PROPERTIES PREFIX "" SUFFIX ".addon64")
