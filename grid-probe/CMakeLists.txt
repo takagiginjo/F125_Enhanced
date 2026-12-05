@@ -20,3 +20,6 @@ target_compile_features(GRIDCockpitFovAnchor PRIVATE cxx_std_17)
 
 add_executable(GRIDChaseCameraWatch chase_watch.cpp)
 target_compile_features(GRIDChaseCameraWatch PRIVATE cxx_std_17)
+
+add_executable(GRIDCameraRefs camera_refs.cpp)
+target_compile_features(GRIDCameraRefs PRIVATE cxx_std_17)

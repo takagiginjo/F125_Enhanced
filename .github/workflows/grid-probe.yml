@@ -22,9 +22,11 @@ jobs:
         run: .\grid-build\Release\GRIDCockpitFovAnchor.exe --self-test
       - name: Chase matcher self-test
         run: .\grid-build\Release\GRIDChaseCameraWatch.exe --self-test
+      - name: Static reference matcher self-test
+        run: .\grid-build\Release\GRIDCameraRefs.exe --self-test
       - uses: actions/upload-artifact@v4
         with:
-          name: GRIDLegendsProbe-v0.7-chase-watch
+          name: GRIDLegendsProbe-v0.8-camera-refs
           path: |
             grid-build/Release/GRIDLegendsProbe.addon64
             grid-build/Release/GRIDCareerRuntimeProbe.exe
@@ -32,6 +34,7 @@ jobs:
             grid-build/Release/GRIDFovSourceProbe.exe
             grid-build/Release/GRIDCockpitFovAnchor.exe
             grid-build/Release/GRIDChaseCameraWatch.exe
+            grid-build/Release/GRIDCameraRefs.exe
             grid-probe/GRIDLegendsProbe.ini
             grid-probe/README.md
             grid-probe/Probe-CareerAssets.ps1
