@@ -32,11 +32,14 @@ static unsigned seen_revision=0;
 struct Controller {
  Profile applied=Profile::Native;
  int car=-1;
+ void* handle=nullptr;
+ bool checked=false, recovery_done=false;
+ double diagnostic_at=0;
  unsigned supported=0, verified=0, readable=0, attempted=0, level=0;
  std::vector<std::pair<const char*,float>> targets;
  double retry=0, verify_at=0;
  std::vector<live::Layer> layers;
- void clear(){layers.clear();targets.clear();supported=verified=readable=attempted=0;car=-1;applied=Profile::Native;retry=0;verify_at=0;}
+ void clear(){layers.clear();targets.clear();supported=verified=readable=attempted=0;car=-1;handle=nullptr;checked=false;recovery_done=false;diagnostic_at=0;applied=Profile::Native;retry=0;verify_at=0;}
 };
 static Controller teammate,nemesis;
 static double elapsed=0, heartbeat=0, clock_s=0;
@@ -138,7 +141,7 @@ static void add(Controller &ctl,const live::Car &car,const Spec &s,unsigned leve
  ctl.layers.emplace_back(std::move(layer));ctl.targets.emplace_back(s.key,target);++ctl.supported;
 }
 static void apply(Controller &ctl,const live::Car &car,Profile profile,unsigned level){
- ctl.clear();ctl.applied=profile;ctl.car=int(car.index());ctl.level=level;
+ ctl.clear();ctl.applied=profile;ctl.car=int(car.index());ctl.handle=car.handle();ctl.level=level;
  if(profile==Profile::Attack||profile==Profile::Battle)for(auto &s:attack)add(ctl,car,s,level);
  if(profile==Profile::Defend||profile==Profile::Battle)for(auto &s:defend)add(ctl,car,s,level);
  if(profile==Profile::Calm)for(auto &s:calm)add(ctl,car,s,level);
@@ -146,7 +149,7 @@ static void apply(Controller &ctl,const live::Car &car,Profile profile,unsigned 
 }
 static void maintain(Controller &ctl,const live::Car &car,Profile profile,unsigned level){
  if(profile==Profile::Native){ctl.clear();return;}
- if(ctl.car!=int(car.index())||ctl.applied!=profile||ctl.level!=level||(ctl.supported==0&&ctl.retry>=15.0))
+ if(ctl.car!=int(car.index())||ctl.handle!=car.handle()||ctl.applied!=profile||ctl.level!=level||(ctl.supported==0&&ctl.retry>=15.0))
   apply(ctl,car,profile,level);
 }
 static bool max_driver(const std::string &p){
@@ -184,18 +187,67 @@ static bool eligible_car(const state::Car &c){
 static void idle(const char* why){
  release();rival_tone(mfd::Tone::amber);status(why,mfd::Tone::amber);last_decision.clear();
 }
-static void verify(Controller &ctl,const live::Car &car){
+// Public SDK car-ops table preserves the return code that Car::get hides.
+static int read_field(const live::Car& car,const char* key,float& value){
+ auto id=live::field(key);
+ auto ops=swofty::detail::live_car_ops();
+ if(!id||!ops||!ops->get)return SWOFTY_ASSET_UNAVAILABLE;
+ return ops->get(car.index(),car.handle(),static_cast<uint32_t>(*id),&value);
+}
+static void verify(Controller &ctl,const live::Car &car,const std::vector<live::Car>& roster){
  if(ctl.targets.empty()||clock_s<ctl.verify_at)return;
  ctl.verify_at=clock_s+2.0;
  unsigned matched=0,readable=0;
+ std::array<int,7> codes{};
+ std::array<float,7> observed{};
+ const bool was_checked=ctl.checked;
+ const unsigned old_readable=ctl.readable,old_verified=ctl.verified;
+ size_t i=0;
  for(const auto& t:ctl.targets){
-  auto v=car.get(t.first);
-  if(v&&std::isfinite(*v)){++readable;
+  float v=0;
+  int code=read_field(car,t.first,v);
+  codes[i]=code;observed[i]=v;++i;
+  if(code==SWOFTY_ASSET_OK&&std::isfinite(v)){
+   ++readable;
    const float target=(std::strcmp(t.first,"ai.space_seeking.car_in_front_needed")==0||std::strcmp(t.first,"ai.space_seeking.total_queue_needed")==0)?std::round(t.second):t.second;
-   if(std::abs(*v-target)<=0.01f*std::max(1.f,std::abs(target)))++matched;
+   if(std::abs(v-target)<=0.01f*std::max(1.f,std::abs(target)))++matched;
   }
  }
- if(matched!=ctl.verified||readable!=ctl.readable){ctl.verified=matched;ctl.readable=readable;swofty::log("[toe] readback car=%u verified=%u readable=%u accepted=%u attempted=%u",car.index(),matched,readable,ctl.supported,ctl.attempted);}
+ ctl.checked=true;ctl.verified=matched;ctl.readable=readable;
+ const bool changed=!was_checked||matched!=old_verified||readable!=old_readable;
+ const bool incomplete=matched<ctl.attempted;
+ if(changed||(incomplete&&clock_s>=ctl.diagnostic_at)){
+  ctl.diagnostic_at=clock_s+10.0;
+  swofty::log("[toe] readback car=%u verified=%u readable=%u accepted=%u attempted=%u",car.index(),matched,readable,ctl.supported,ctl.attempted);
+  if(incomplete){
+   for(size_t j=0;j<ctl.targets.size();++j){
+    const auto& t=ctl.targets[j];
+    swofty::log("[toe] readback detail car=%u key=%s code=%d actual=%.3f target=%.3f",car.index(),t.first,codes[j],observed[j],t.second);
+   }
+   if(!readable){
+    float value=0;
+    const int grip=read_field(car,"ai.grip_scale",value);
+    swofty::log("[toe] readback control car=%u ai.grip_scale code=%d",car.index(),grip);
+    for(const auto& other:roster){
+     if(other.index()==car.index()||!other.handle()||!other.is_ai())continue;
+     float sample=0;const int code=read_field(other,ctl.targets.front().first,sample);
+     swofty::log("[toe] readback control other_car=%u key=%s code=%d actual=%.3f",other.index(),ctl.targets.front().first,code,sample);
+     break;
+    }
+   }
+  }
+ }
+ // A deferred or lost registration gets one bounded recovery per unchanged
+ // profile. Also reapply when an initially unavailable record becomes readable.
+ // Never escalate priority or write directly; keep the honest amber status.
+ const bool became_readable=was_checked&&old_readable==0&&readable>0;
+ if(incomplete&&(!ctl.recovery_done&&(ctl.retry>=15.0||became_readable))){
+  const auto profile=ctl.applied;const unsigned level=ctl.level;
+  swofty::log("[toe] recovery re-register car=%u profile=%s readable=%u verified=%u reason=%s",car.index(),pname(profile),readable,matched,became_readable?"record_ready":"timeout");
+  apply(ctl,car,profile,level);
+  ctl.recovery_done=true;
+  ctl.verify_at=clock_s+0.5;
+ }
 }
 static void tick(double dt,void*){
  std::lock_guard<std::recursive_mutex> guard(controller_lock);
@@ -289,7 +341,7 @@ static void tick(double dt,void*){
    if(requested==Mode::Auto&&rivalmode){profile=toe::nemesis_decide(rivalmode,s,close,title);level=toe::nemesis_strength(rivalmode,close,title);decision("auto_teammate",mate,profile,s,close,title,mc->position,pc->position);}
    else decision(rivalmode?"manual_override":"off",mate,profile,s,close,title,mc->position,pc->position);
   }
-  maintain(teammate,*mi,profile,level);verify(teammate,*mi);
+  maintain(teammate,*mi,profile,level);verify(teammate,*mi,roster);
   if(profile==Profile::Native)status(requested==Mode::Native?"ORDRES NATIFS":"AUTO - LIBRE");
   else if(!teammate.supported)status("CHAMPS INDISPO",mfd::Tone::amber);
   else if(!teammate.verified){char label[17];std::snprintf(label,sizeof(label),"COUCHE %u/%u",teammate.supported,teammate.attempted);status(label,mfd::Tone::amber);}
@@ -300,7 +352,7 @@ static void tick(double dt,void*){
   auto s=input(maxidx,*rc);bool close=near_player(*rc);
   auto profile=toe::nemesis_decide(rivalmode,s,close,title);
   decision("auto_rival",maxidx,profile,s,close,title,rc->position,pc->position);
-  maintain(nemesis,*ri,profile,toe::nemesis_strength(rivalmode,close,title));verify(nemesis,*ri);
+  maintain(nemesis,*ri,profile,toe::nemesis_strength(rivalmode,close,title));verify(nemesis,*ri,roster);
   rival_tone(nemesis.verified?mfd::Tone::red:mfd::Tone::amber);
  }else{nemesis.clear();rival_tone(!rivalmode?mfd::Tone::white:(maxidx==mate&&requested==Mode::Auto&&teammate.verified?mfd::Tone::red:mfd::Tone::amber));
  if(!rivalmode&&maxidx!=mate)decision("off",maxidx,Profile::Native,{},false,title,0,pc->position);
@@ -318,7 +370,7 @@ SWOFTY_ON_LOAD {
  ev::subscribe("pause",pause_cb);ev::subscribe("resume",resume_cb);
  ev::on<mfd::events::Row>().after(row);
  auto t=ev::on_frame(tick);
- swofty::log("[toe] v0.3.3 loaded | combat duel=5000ms rival duel=2500ms | session=%s race=%s end=%s unload=%s tick=%s | experimental racecraft only",
+ swofty::log("[toe] v0.3.4 loaded | combat duel=5000ms rival duel=2500ms | session=%s race=%s end=%s unload=%s tick=%s | experimental racecraft only",
  ev::name(a),ev::name(b),ev::name(c),ev::name(d),ev::name(t));
 }
 SWOFTY_ADDON()

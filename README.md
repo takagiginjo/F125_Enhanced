@@ -1,4 +1,4 @@
-# Team Orders Enhanced v0.3.3 (experimental)
+# Team Orders Enhanced v0.3.4 (experimental)
 Offline races only. Independent public SDK implementation. Graphics main branch unchanged.
 
 Install the artifact's takagi.team-orders-enhanced folder as a Swofty addon and rebuild the profile. To retain Jonno's original commands, enable his addon separately. This release moves our four French controls to the native CAR SETTINGS MFD page: ORDRE EQUIPIER, AGRESSIVITE, NEMESIS MAX, ETAT EQUIPIER. The pinned launcher allows only one owner of its custom page, and at most four addon rows on car settings; other car-settings addons can consume those slots. Check that all four rows appear. Original addon translation is not included; its original pit, yield, fuel and ERS functions are not copied or reimplemented.
@@ -20,3 +20,6 @@ Policy unchanged. Tick at 0.5s, cache unique identity up to 8s (2s if unresolved
 
 ## v0.3.3 — extended Plan C DUEL
 PLAN C COMBAT now selects DUEL when Max and the player are adjacent in race position, on the same lap, with a valid positive gap of at most 5,000 ms (previously 2,500 ms). Both ahead and behind work. Regular RIVAL keeps 2,500 ms. General traffic, queue, low ERS, manual overrides, flags/pit safety, maximum parameter values and controller optimization are unchanged. DUEL combines all seven existing attack/defense fields; no added pace, fuel, ERS or grip modifications. Boundary and low-energy tests run in CI. The 5s setting is a racecraft preference, not a guarantee of closing the gap. Test offline in AUTO + PLAN C COMBAT.
+
+## v0.3.4 — AI readback recovery and diagnostics
+Use the public car ops table to retain result codes (0 OK, 1 late, 2 unavailable, 3 invalid). Always log first readback, then changes or incomplete snapshots every 10s; log per-field values/codes and one other AI car plus a virtual grip read when all are unavailable. No control probes change values. Re-register once per unchanged profile after 15s unverified, or on first transition to readable data; also refresh on car handle change. Keep existing safety gates, priority, 5s Plan C policy and amber until values verify. If the core has lost its AI record capture or rejects its layout, this addon cannot restore it through the public SDK. Test fresh GP versus career, especially after returning to garage or restarting a session. No claim of core fix until runtime readbacks confirm.
