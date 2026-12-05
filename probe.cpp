@@ -96,7 +96,7 @@ static const blob unfiltered_variants[]={{mb_unfiltered_0,sizeof(mb_unfiltered_0
 static const blob car_variants[]={{mb_car_0,sizeof(mb_car_0)},{mb_car_25,sizeof(mb_car_25)},{mb_car_50,sizeof(mb_car_50)},{mb_car_75,sizeof(mb_car_75)},{mb_car_100,sizeof(mb_car_100)},{mb_car_150,sizeof(mb_car_150)},{mb_car_200,sizeof(mb_car_200)}};
 static std::unordered_map<uint64_t,std::array<pipeline,7>> car_clones, car_native;
 static std::unordered_map<uint64_t,std::array<pipeline,7>> unfiltered_clones, unfiltered_native;
-static std::atomic<int> bloom_edge_test{0};
+static std::atomic<int> bloom_edge_test{2};
 static std::unordered_map<uint64_t,std::array<pipeline,7>> strong_clones;
 static std::unordered_map<uint64_t,std::array<pipeline,28>> strong_native;
 static std::unordered_map<uint64_t,std::array<pipeline,7>> thin_clones;
@@ -127,6 +127,15 @@ static void log_lighting_ui(const char *reason){
     for(int i=0;i<lighting::Count;++i)fprintf(logfile," %s=%d",lighting::keys[i],lighting::steps[lighting::values[i].load()]);
     fprintf(logfile,"\n");fflush(logfile);
 }
+static void save_bloom_edge(int edge){
+    edge=fps_limiter::clamp(edge,0,2);
+    bloom_edge_test.store(edge);
+    char value[8];snprintf(value,sizeof(value),"%d",edge);
+    if(!WritePrivateProfileStringA("Lighting","BloomFenceMode",value,".\\F125Enhanced.ini")){
+        std::lock_guard<std::mutex> lock(guard);
+        if(logfile){fprintf(logfile,"Lighting: BloomFenceMode save failed (%lu)\n",static_cast<unsigned long>(GetLastError()));fflush(logfile);}
+    }
+}
 static pipeline select_light(const light_set &s,int &v,int &g,bool &test){
     v=lighting::values[s.kind].load();g=s.kind==lighting::Bloom?lighting::grade.load():0;
     int edge=bloom_edge_test.load();
@@ -148,6 +157,7 @@ static void poll_controls() {
     soft_rejection.store(fps_limiter::clamp(GetPrivateProfileIntA("MotionBlur","SoftRejection",0,".\\F125Enhanced.ini"),0,4));
     sharpening.store((fps_limiter::clamp(GetPrivateProfileIntA("ImageQuality","Sharpening",0,".\\F125Enhanced.ini"),0,100)+5)/10);
     lighting::load();
+    bloom_edge_test.store(fps_limiter::clamp(GetPrivateProfileIntA("Lighting","BloomFenceMode",2,".\\F125Enhanced.ini"),0,2));
     log_lighting_ui("startup");
     fps_limiter::load();
 }
@@ -204,9 +214,11 @@ static void overlay(effect_runtime *) {
     }
     int edge=bloom_edge_test.load();
     if(ImGui::Combo("Bloom fence experiment",&edge,"Off\0Native radius/threshold\0Wider, softer bloom\0")){
-        bloom_edge_test.store(edge);log_lighting_ui("bloom_edge");
+        save_bloom_edge(edge);log_lighting_ui("bloom_edge");
     }
-    if(edge)ImGui::TextUnformatted("Temporary radius/threshold override; intensity unchanged.");
+    if(edge==1)ImGui::TextUnformatted("Saved override: radius 100%, threshold 100%. Intensity remains adjustable.");
+    if(edge==2)ImGui::TextUnformatted("Saved override: radius 150%, threshold 75%. Intensity remains adjustable.");
+    if(edge)ImGui::TextUnformatted("Select Off to use custom radius and threshold sliders.");
     bool test=lighting::bloom_test.load();
     if(ImGui::Checkbox("Diagnostic bloom boost (800%)",&test)){lighting::bloom_test.store(test);log_lighting_ui("bloom_test");}
     if(ImGui::CollapsingHeader("Lighting diagnostics")){
@@ -215,7 +227,7 @@ static void overlay(effect_runtime *) {
             ImGui::Text("%s: %s | binds %u | calls %u / modified %u",lighting::names[i],!seen?"not seen":state==2?"replacement bound":state==1?"native/default":"replacement unavailable",seen,light_calls[i].load(),light_modified_calls[i].load());
         }
     }
-    if(ImGui::Button("Reset lighting to native")){bloom_edge_test.store(0);lighting::bloom_test.store(false);lighting::apply_preset(0);log_lighting_ui("reset");}
+    if(ImGui::Button("Reset lighting to native")){save_bloom_edge(0);lighting::bloom_test.store(false);lighting::apply_preset(0);log_lighting_ui("reset");}
     fps_limiter::overlay();
 }
 static uint64_t hash(const void *p,size_t n) {
@@ -572,7 +584,7 @@ static void binding(command_list *cl,pipeline_layout l,uint32_t param,const char
 static void on_constants(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,uint32_t first,uint32_t count,const void*) { binding(cl,l,param,"constants",first,count); }
 static void on_descriptors(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,const descriptor_table_update &u) { binding(cl,l,param,"push_descriptors",u.binding,u.count); }
 static void on_tables(command_list *cl,shader_stage,pipeline_layout l,uint32_t first,uint32_t count,const descriptor_table*,uint32_t,const uint32_t*) { binding(cl,l,first,"tables",first,count); }
-extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.12 experimental";
+extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.13 experimental";
 extern "C" __declspec(dllexport) const char *DESCRIPTION="Native CAS bypass and experimental Vector Motion Blur";
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime) {
     if(!reshade::register_addon(addon,runtime)) return false;
