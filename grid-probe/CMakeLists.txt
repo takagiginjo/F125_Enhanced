@@ -11,3 +11,6 @@ target_compile_features(GRIDCareerRuntimeProbe PRIVATE cxx_std_17)
 
 add_executable(GRIDCameraRuntimeProbe camera_runtime.cpp)
 target_compile_features(GRIDCameraRuntimeProbe PRIVATE cxx_std_17)
+
+add_executable(GRIDFovSourceProbe fov_source.cpp)
+target_compile_features(GRIDFovSourceProbe PRIVATE cxx_std_17)

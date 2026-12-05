@@ -16,13 +16,16 @@ jobs:
         run: cmake --build grid-build --config Release
       - name: Projection matcher self-test
         run: .\grid-build\Release\GRIDCameraRuntimeProbe.exe --self-test
+      - name: FOV encoding self-test
+        run: .\grid-build\Release\GRIDFovSourceProbe.exe --self-test
       - uses: actions/upload-artifact@v4
         with:
-          name: GRIDLegendsProbe-v0.4-runtime-camera-career
+          name: GRIDLegendsProbe-v0.5-fov-source
           path: |
             grid-build/Release/GRIDLegendsProbe.addon64
             grid-build/Release/GRIDCareerRuntimeProbe.exe
             grid-build/Release/GRIDCameraRuntimeProbe.exe
+            grid-build/Release/GRIDFovSourceProbe.exe
             grid-probe/GRIDLegendsProbe.ini
             grid-probe/README.md
             grid-probe/Probe-CareerAssets.ps1
