@@ -10,6 +10,15 @@ cbuffer g_scene : register(b4) { uint4 viewportPixels : packoffset(c343); };
 Texture2D<float4> inputRT0 : register(t0);
 Texture2D<float4> inputVelocityBuffer : register(t4);
 float2 Decode(float4 v) { return (v.rg * 2.0 - 1.0) * (v.b * 64.0); }
+#if THIN_DETAIL == 4
+// Heuristic only: reverse-depth near field + relatively stationary motion.
+// No screen rectangle and no global scene-depth continuity test.
+float carProtection(float4 packedVelocity){
+    float close=smoothstep(0.035,0.10,packedVelocity.a);
+    float stationary=1.0-smoothstep(0.75,4.0,length(Decode(packedVelocity)));
+    return saturate(close*stationary);
+}
+#endif
 #if THIN_DETAIL == 2
 float thinPair(int2 p,int2 off,int2 lo,int2 hi,float4 cv,float2 vel,float radius,out float bg) {
     float4 a=inputVelocityBuffer.Load(int3(clamp(p+off,lo,hi),0));
@@ -36,6 +45,10 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target0 {
     float radius = length(v);
     if (radius < 0.5) return float4(center,1);
     float2 span = v * (SHUTTER / 50.0);
+#if THIN_DETAIL == 4
+    float protectedCenter=carProtection(cv);
+    if(protectedCenter>=0.995)return float4(center,1);
+#endif
 #if THIN_DETAIL == 1 || THIN_DETAIL == 2
     // A thin foreground feature may be surrounded by a consistent moving
     // background. Require agreement on both sides of the center; do not
@@ -72,6 +85,11 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target0 {
         if (any(q<lo) || any(q>hi)) continue;
         #if THIN_DETAIL == 3
         float wt = 1.0; // experimental: accept every in-viewport tap
+        #elif THIN_DETAIL == 4
+        // Keep the unrestricted background; exclude likely stationary
+        // near-car samples from the moving background's accumulation.
+        float protectedTap=carProtection(inputVelocityBuffer.Load(int3(q,0)));
+        float wt=1.0-protectedTap*(1.0-protectedCenter);
         #else
         float4 sv = inputVelocityBuffer.Load(int3(q,0));
         float2 other = Decode(sv);
@@ -90,5 +108,9 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target0 {
         #endif
         sum += inputRT0.Load(int3(q,0)).rgb * wt; weight += wt;
     }
+#if THIN_DETAIL == 4
+    return float4(lerp(sum/weight,center,protectedCenter),1);
+#else
     return float4(sum/weight,1);
+#endif
 }

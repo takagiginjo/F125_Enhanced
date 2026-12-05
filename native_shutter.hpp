@@ -104,6 +104,17 @@ inline bool soften(std::string &ir,int strength=1) {
         const std::string v=k?"456":"386", st=k?"441":"371";
         const std::string a="  %"+v+" = call float @dx.op.unary.f32(i32 7, float %"+(k?"455":"385")+")";
         auto pos=ir.find(a);if(pos==std::string::npos || ir.find(a,pos+a.size())!=std::string::npos)return false;
+        if(strength==4){
+            // Native fallback: only the already-identified reverse-depth
+            // center value is available at this anchor. Keep its stock
+            // weight near the camera; bypass depth rejection elsewhere.
+            const std::string raw="%f125_car_raw"+v, near="%f125_car_near"+v;
+            std::string code="  "+raw+a.substr(a.find(" ="))+"\n";
+            code+="  "+near+" = fcmp fast ogt float %92, 0x3FA99999A0000000\n";
+            code+="  %"+v+" = select i1 "+near+", float "+raw+", float 1.000000e+00";
+            ir.replace(pos,a.size(),code);
+            continue;
+        }
         if(strength==3){
             // Only the identified depth weight is bypassed; preserve later native logic.
             ir.replace(pos,a.size(),"  %"+v+" = fadd float 0.000000e+00, 1.000000e+00");
