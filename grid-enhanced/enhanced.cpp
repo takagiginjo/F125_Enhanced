@@ -18,7 +18,7 @@ std::mutex mutex;
 struct variants{bool mb=false;std::array<pipeline,18> p{};};
 std::unordered_map<uint64_t,variants> sets;
 thread_local bool internal=false;
-FILE* logf=nullptr;
+FILE* grid_logfile=nullptr;
 constexpr const char* ini=".\\GRIDLegendsEnhanced.ini";
 int nearest(int n,const int* a,int size){int j=0;for(int i=1;i<size;i++)if(abs(a[i]-n)<abs(a[j]-n))j=i;return j;}
 void save(const char*key,int v){char s[16];snprintf(s,sizeof(s),"%d",v);WritePrivateProfileStringA("Graphics",key,s,ini);}
@@ -49,7 +49,7 @@ void init_pipeline(device*dev,pipeline_layout layout,uint32_t count,const pipeli
   }
   internal=false;
   std::lock_guard<std::mutex> lock(mutex);sets[orig.handle]=v;
-  if(logf){fprintf(logf,"[grid] %016llx variants %d/%d; original retained\n",(unsigned long long)h,ok,attempted);fflush(logf);}break;
+  if(grid_logfile){fprintf(grid_logfile,"[grid] %016llx variants %d/%d; original retained\n",(unsigned long long)h,ok,attempted);fflush(grid_logfile);}break;
  }
 }
 void destroy_pipeline(device*dev,pipeline p){
@@ -68,7 +68,7 @@ extern "C" __declspec(dllexport) const char* NAME="GRID Legends Enhanced v0.1";
 extern "C" __declspec(dllexport) const char* DESCRIPTION="Native compute shader shutter, bloom and atmospheric tint experiments";
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE a,HMODULE r){
  if(!reshade::register_addon(a,r))return false;
- fopen_s(&logf,"GRIDLegendsEnhanced.log","w");
+ fopen_s(&grid_logfile,"GRIDLegendsEnhanced.log","w");
  shutter.store(nearest(GetPrivateProfileIntA("Graphics","ShutterSpeed",50,ini),shutter_steps,7));
  bloom.store(nearest(GetPrivateProfileIntA("Graphics","Bloom",100,ini),bloom_steps,6));
  grade.store(std::clamp(int(GetPrivateProfileIntA("Graphics","Grade",0,ini)),0,2));
@@ -83,5 +83,5 @@ extern "C" __declspec(dllexport) void AddonUninit(HMODULE a,HMODULE r){
  reshade::unregister_event<reshade::addon_event::bind_pipeline>(bind);
  reshade::unregister_event<reshade::addon_event::destroy_pipeline>(destroy_pipeline);
  reshade::unregister_event<reshade::addon_event::init_pipeline>(init_pipeline);
- if(logf){fclose(logf);logf=nullptr;}reshade::unregister_addon(a,r);
+ if(grid_logfile){fclose(grid_logfile);grid_logfile=nullptr;}reshade::unregister_addon(a,r);
 }
