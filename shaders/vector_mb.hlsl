@@ -10,7 +10,7 @@ cbuffer g_scene : register(b4) { uint4 viewportPixels : packoffset(c343); };
 Texture2D<float4> inputRT0 : register(t0);
 Texture2D<float4> inputVelocityBuffer : register(t4);
 float2 Decode(float4 v) { return (v.rg * 2.0 - 1.0) * (v.b * 64.0); }
-#if THIN_DETAIL >= 2
+#if THIN_DETAIL == 2
 float thinPair(int2 p,int2 off,int2 lo,int2 hi,float4 cv,float2 vel,float radius,out float bg) {
     float4 a=inputVelocityBuffer.Load(int3(clamp(p+off,lo,hi),0));
     float4 b=inputVelocityBuffer.Load(int3(clamp(p-off,lo,hi),0));
@@ -36,7 +36,7 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target0 {
     float radius = length(v);
     if (radius < 0.5) return float4(center,1);
     float2 span = v * (SHUTTER / 50.0);
-#if THIN_DETAIL
+#if THIN_DETAIL == 1 || THIN_DETAIL == 2
     // A thin foreground feature may be surrounded by a consistent moving
     // background. Require agreement on both sides of the center; do not
     // invent motion for stationary pixels or relax opposing motion.
@@ -52,7 +52,7 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target0 {
     float centerEdge=smoothstep(0.002,0.02,min(abs(na.a-cv.a),abs(nb.a-cv.a)));
     float thin=agreement*alignment*similar*centerEdge*smoothstep(1.0,4.0,min(radius,min(la,lb)));
     float bgDepth=(na.a+nb.a)*0.5;
-#if THIN_DETAIL >= 2
+#if THIN_DETAIL == 2
     // Multiple axes allow mesh aligned with motion or screen axes.
     float bgCandidate;
     float score=thinPair(p,int2(2,0),lo,hi,cv,v,radius,bgCandidate);
@@ -70,6 +70,9 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target0 {
         float t = (float(i)+0.5)/31.0*2.0-1.0;
         int2 q = int2(round(float2(p)+span*t));
         if (any(q<lo) || any(q>hi)) continue;
+        #if THIN_DETAIL == 3
+        float wt = 1.0; // experimental: accept every in-viewport tap
+        #else
         float4 sv = inputVelocityBuffer.Load(int3(q,0));
         float2 other = Decode(sv);
         float otherLength = length(other);
@@ -77,13 +80,14 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target0 {
         float directionWeight = saturate(dot(v,other)/max(radius*otherLength,0.001));
         float speedWeight = 1.0-smoothstep(1.0,max(2.0,radius*0.75),abs(otherLength-radius));
         float wt = depthWeight * directionWeight * speedWeight;
-#if THIN_DETAIL
+#if THIN_DETAIL == 1 || THIN_DETAIL == 2
         float backgroundMatch=1.0-smoothstep(0.004,THIN_DETAIL>=2?0.065:0.035,abs(sv.a-bgDepth));
         float coherent=smoothstep(0.65,0.95,directionWeight);
         float moving=smoothstep(0.75,3.0,otherLength);
         float coverage=(THIN_DETAIL>=2?0.85:0.45)*thin*backgroundMatch*coherent*moving;
         wt=max(wt,coverage);
 #endif
+        #endif
         sum += inputRT0.Load(int3(q,0)).rgb * wt; weight += wt;
     }
     return float4(sum/weight,1);

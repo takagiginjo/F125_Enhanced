@@ -142,6 +142,13 @@ add_custom_command(OUTPUT "${GEN}/mb_strong_200.h"
  COMMAND "${DXC_EXECUTABLE}" -T ps_6_6 -E main -O3 -D SHUTTER=200 -D THIN_DETAIL=2 -Fh "${GEN}/mb_strong_200.h" -Vn "mb_strong_200" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vector_mb.hlsl"
  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vector_mb.hlsl" VERBATIM)
 list(APPEND MB_HEADERS "${GEN}/mb_strong_200.h")
+foreach(shutter IN ITEMS 0 25 50 75 100 150 200)
+  set(header "${GEN}/mb_unfiltered_${shutter}.h")
+  add_custom_command(OUTPUT "${header}"
+    COMMAND "${DXC_EXECUTABLE}" -T ps_6_6 -E main -O3 -D SHUTTER=${shutter} -D THIN_DETAIL=3 -Fh "${header}" -Vn "mb_unfiltered_${shutter}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vector_mb.hlsl"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vector_mb.hlsl" VERBATIM)
+  list(APPEND MB_HEADERS "${header}")
+endforeach()
 add_library(F125Enhanced SHARED "${GEN}/sharp_resize_10.h" "${GEN}/sharp_resize_20.h" "${GEN}/sharp_resize_30.h" "${GEN}/sharp_resize_40.h" "${GEN}/sharp_resize_50.h" "${GEN}/sharp_resize_60.h" "${GEN}/sharp_resize_70.h" "${GEN}/sharp_resize_80.h" "${GEN}/sharp_resize_90.h" "${GEN}/sharp_resize_100.h" "${GEN}/sharp_copy_10.h" "${GEN}/sharp_copy_20.h" "${GEN}/sharp_copy_30.h" "${GEN}/sharp_copy_40.h" "${GEN}/sharp_copy_50.h" "${GEN}/sharp_copy_60.h" "${GEN}/sharp_copy_70.h" "${GEN}/sharp_copy_80.h" "${GEN}/sharp_copy_90.h" "${GEN}/sharp_copy_100.h" ${MB_HEADERS} probe.cpp "${GEN}/cas_resize.h" "${GEN}/cas_copy.h")
 target_include_directories(F125Enhanced PRIVATE "${RESHADE_INCLUDE}" "${RESHADE_INCLUDE}/../deps/imgui" "${GEN}")
 target_compile_features(F125Enhanced PRIVATE cxx_std_17)
