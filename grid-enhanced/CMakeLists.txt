@@ -10,3 +10,9 @@ target_include_directories(GRIDLegendsEnhanced PRIVATE "${RESHADE_INCLUDE}" "${R
 target_compile_features(GRIDLegendsEnhanced PRIVATE cxx_std_17)
 target_link_libraries(GRIDLegendsEnhanced PRIVATE d3dcompiler d3d12 dxgi minhook "${DLSS_ROOT}/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib")
 set_target_properties(GRIDLegendsEnhanced PROPERTIES PREFIX "" SUFFIX ".addon64")
+
+add_library(GRIDFovPreview SHARED fov_preview.cpp)
+target_include_directories(GRIDFovPreview PRIVATE "${RESHADE_INCLUDE}" "${RESHADE_INCLUDE}/../deps/imgui")
+target_compile_features(GRIDFovPreview PRIVATE cxx_std_17)
+target_link_libraries(GRIDFovPreview PRIVATE d3d12)
+set_target_properties(GRIDFovPreview PROPERTIES PREFIX "" SUFFIX ".addon64")

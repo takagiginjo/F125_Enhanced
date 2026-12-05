@@ -31,9 +31,10 @@ jobs:
         run: cmake --build grid-enhanced-build --config Release
       - uses: actions/upload-artifact@v4
         with:
-          name: GRIDLegendsEnhanced-v0.4.1-white-balance
+          name: GRIDLegendsEnhanced-v0.4.1-FOV-preview
           path: |
             grid-enhanced-build/Release/GRIDLegendsEnhanced.addon64
+            grid-enhanced-build/Release/GRIDFovPreview.addon64
             grid-enhanced/GRIDLegendsEnhanced.ini
             grid-enhanced/README.md
           if-no-files-found: error
