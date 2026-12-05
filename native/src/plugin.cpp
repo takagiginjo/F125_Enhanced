@@ -272,8 +272,8 @@ static void tick(double dt,void*){
  };
  auto near_player=[&](const state::Car &c){
   if(c.lap!=pc->lap)return false;
-  if(c.position==pc->position+1)return gap(c)>0&&gap(c)<=2500;
-  if(pc->position==c.position+1)return gap(*pc)>0&&gap(*pc)<=2500;
+  if(c.position==pc->position+1)return toe::nemesis_gap_close(rivalmode,gap(c));
+  if(pc->position==c.position+1)return toe::nemesis_gap_close(rivalmode,gap(*pc));
   return false;
  };
  if(teammate.car>=0&&teammate.car!=int(mate))teammate.clear();
@@ -318,7 +318,7 @@ SWOFTY_ON_LOAD {
  ev::subscribe("pause",pause_cb);ev::subscribe("resume",resume_cb);
  ev::on<mfd::events::Row>().after(row);
  auto t=ev::on_frame(tick);
- swofty::log("[toe] v0.3.2 loaded | session=%s race=%s end=%s unload=%s tick=%s | experimental racecraft only",
+ swofty::log("[toe] v0.3.3 loaded | combat duel=5000ms rival duel=2500ms | session=%s race=%s end=%s unload=%s tick=%s | experimental racecraft only",
  ev::name(a),ev::name(b),ev::name(c),ev::name(d),ev::name(t));
 }
 SWOFTY_ADDON()

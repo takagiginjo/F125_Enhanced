@@ -16,6 +16,11 @@ inline Profile decide(Mode mode, Input s) {
     if(s.behind) return Profile::Defend;
     return Profile::Native;
 }
+// Plan C starts a sustained duel earlier; regular Rival remains selective.
+inline constexpr int nemesis_gap_ms(unsigned mode){return mode==2?5000:2500;}
+inline constexpr bool nemesis_gap_close(unsigned mode,int gap_ms){
+ return mode!=0&&gap_ms>0&&gap_ms<=nemesis_gap_ms(mode);
+}
 // Rival racecraft is per-car, not a forced target or a performance boost.
 inline Profile nemesis_decide(unsigned mode,Input s,bool near_player,bool title_close){
  if(!mode||!s.eligible)return Profile::Native;
