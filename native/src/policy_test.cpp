@@ -15,4 +15,15 @@ int main(){
  assert(decide(Mode::Calm,s)==Profile::Calm);
  assert(decide(Mode::Native,s)==Profile::Native);
  s.eligible=false;assert(decide(Mode::Defend,s)==Profile::Native);
+ s={};s.eligible=true;
+ assert(nemesis_decide(0,s,true,true)==Profile::Native);
+ assert(nemesis_decide(1,s,false,false)==Profile::Native);
+ assert(nemesis_decide(2,s,false,false)==Profile::Attack);
+ assert(nemesis_decide(2,s,true,false)==Profile::Battle);
+ assert(nemesis_decide(1,s,true,true)==Profile::Battle);
+ s.low_energy=true;assert(nemesis_decide(2,s,true,true)==Profile::Calm);
+ s.eligible=false;assert(nemesis_decide(2,s,true,true)==Profile::Native);
+ assert(nemesis_strength(1,false,true)==1);
+ assert(nemesis_strength(1,true,true)==2);
+ assert(nemesis_strength(2,false,false)==2);
 }

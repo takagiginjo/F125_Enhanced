@@ -2,9 +2,9 @@
   "schema_version": 1,
   "id": "takagi.team-orders-enhanced",
   "name": "Team Orders Enhanced",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "Takagi",
-  "description": "Consignes d'équipe et rivalité autonome. Experimental per-car AI racecraft for offline races.",
+  "description": "Consignes persistantes et Nemesis Max Verstappen. Offline racecraft; compatible layout for original Team Orders.",
   "kind": [
     "native",
     "ui"
@@ -17,13 +17,10 @@
     "telemetry"
   ],
   "hud": {
-    "mfd_page": {
-      "title": "CONSIGNES EQUIPE"
-    },
     "mfd_rows": [
       {
         "id": "order",
-        "page": "addon",
+        "page": "car_settings",
         "label": "ORDRE EQUIPIER",
         "values": [
           "AUTO",
@@ -32,11 +29,11 @@
           "CALME",
           "NATIF"
         ],
-        "default": 0
+        "default": 4
       },
       {
         "id": "aggression",
-        "page": "addon",
+        "page": "car_settings",
         "label": "AGRESSIVITE",
         "values": [
           "MODEREE",
@@ -46,8 +43,19 @@
         "default": 1
       },
       {
+        "id": "nemesis",
+        "page": "car_settings",
+        "label": "NEMESIS MAX",
+        "values": [
+          "OFF",
+          "RIVAL",
+          "PLAN C COMBAT"
+        ],
+        "default": 2
+      },
+      {
         "id": "status",
-        "page": "addon",
+        "page": "car_settings",
         "label": "ETAT EQUIPIER",
         "values": [
           "ATTENTE"
