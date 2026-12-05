@@ -1,7 +1,11 @@
 #include <swofty/mixin.hpp>
 #include <swofty/events.hpp>
 #include <swofty/mfd.hpp>
-#include <swofty/telemetry.hpp>
+#include <swofty/live.hpp>
+#include <swofty/view.hpp>
+#include <atomic>
+#include <mutex>
+#include <cstdio>
 #include <swofty/systems/cars.hpp>
 #include <algorithm>
 #include <cmath>
@@ -13,22 +17,24 @@
 #include "policy.hpp"
 
 namespace ev=swofty::events;
-namespace tel=swofty::telemetry;
+namespace state=swofty::live;
 namespace mfd=swofty::hud::mfd;
 namespace live=swofty::cars::live;
 using toe::Mode; using toe::Profile;
 static constexpr const char* addon="takagi.team-orders-enhanced";
-static bool racing=false, paused=false;
-static Mode mode=Mode::Native;
-static unsigned nemesis_mode=2; // 0 off, 1 rival, 2 combat
-static unsigned strength=1;
+static std::recursive_mutex controller_lock;
+static bool session_open=false, race_signal=false, paused=false, activated=false;
+static std::atomic<Mode> mode{Mode::Native};
+static std::atomic<unsigned> nemesis_mode{2}, strength{1}, revision{0};
+static unsigned seen_revision=0;
 struct Controller {
  Profile applied=Profile::Native;
  int car=-1;
- unsigned supported=0, level=0;
+ unsigned supported=0, verified=0, level=0;
+ std::vector<std::pair<const char*,float>> targets;
  double retry=0;
  std::vector<live::Layer> layers;
- void clear(){layers.clear();supported=0;car=-1;applied=Profile::Native;retry=0;}
+ void clear(){layers.clear();targets.clear();supported=verified=0;car=-1;applied=Profile::Native;retry=0;}
 };
 static Controller teammate,nemesis;
 static double elapsed=0, heartbeat=0;
@@ -39,6 +45,7 @@ static const char* pname(Profile p){
 static void status(const char* s,mfd::Tone tone=mfd::Tone::white){
  static char previous[32]={};static mfd::Tone last=mfd::Tone::white;
  if(std::strcmp(previous,s)==0 && last==tone)return;
+ swofty::log("[toe] status=%s tone=%d",s,int(tone));
  auto result=mfd::set_text("status",s);
  if(result==mfd::Result::ok){std::strncpy(previous,s,sizeof(previous)-1);previous[sizeof(previous)-1]=0;last=tone;mfd::set_tone("status",tone);}
 }
@@ -46,28 +53,34 @@ static void release(){
  teammate.clear();nemesis.clear();
 }
 static void reset(const SwoftyEvent*,void*){
- release();racing=false;paused=false;elapsed=0;heartbeat=0;mode=Mode::Native;
+ std::lock_guard<std::recursive_mutex> guard(controller_lock);
+ release();session_open=false;race_signal=false;activated=false;paused=false;elapsed=0;heartbeat=0;mode.store(Mode::Native);
  mfd::set_value("order",4);status("ATTENTE COURSE");
 }
-static void start(const SwoftyEvent*,void*){
- release();racing=true;paused=false;elapsed=0;heartbeat=0;mode=Mode::Native;
- mfd::set_value("order",4);status("ATTENTE DATA");
- swofty::log("[toe] race start: native teammate orders; independent Max controller");
+static void session_start(const SwoftyEvent* e,void* u){
+ reset(e,u);
+ std::lock_guard<std::recursive_mutex> guard(controller_lock);
+ session_open=true;status("ATTENTE DATA");
+ swofty::log("[toe] session start: native race-state activation armed");
 }
-static void pause_cb(const SwoftyEvent*,void*){paused=true;release();status("PAUSE");}
-static void resume_cb(const SwoftyEvent*,void*){paused=false;}
+static void start(const SwoftyEvent*,void*){
+ std::lock_guard<std::recursive_mutex> guard(controller_lock);
+ session_open=true;race_signal=true;
+ swofty::log("[toe] race start witness received");
+}
+static void pause_cb(const SwoftyEvent*,void*){std::lock_guard<std::recursive_mutex> guard(controller_lock);paused=true;release();status("PAUSE");}
+static void resume_cb(const SwoftyEvent*,void*){std::lock_guard<std::recursive_mutex> guard(controller_lock);paused=false;}
 static void row(const mfd::events::Row &e,const ev::Context &){
  if(mfd::addon(e)!=addon)return;
  if(mfd::row(e)=="order"&&e.new_index<=4){
-  mode=static_cast<Mode>(e.new_index);teammate.clear();nemesis.clear();
-  swofty::log("[toe] manual selection=%u (latched until changed or session reset)",e.new_index);
+  mode.store(static_cast<Mode>(e.new_index));revision.fetch_add(1);
+  swofty::log("[toe] manual selection=%u (queued for next controller tick)",e.new_index);
  }
  if(mfd::row(e)=="aggression"&&e.new_index<=2){
-  strength=e.new_index;teammate.clear();swofty::log("[toe] aggression=%u",strength);
+  strength.store(e.new_index);revision.fetch_add(1);swofty::log("[toe] aggression=%u",e.new_index);
  }
  if(mfd::row(e)=="nemesis"&&e.new_index<=2){
-  nemesis_mode=e.new_index;nemesis.clear();teammate.clear();
-  swofty::log("[toe] Max nemesis=%u",nemesis_mode);
+  nemesis_mode.store(e.new_index);revision.fetch_add(1);swofty::log("[toe] Max nemesis=%u",e.new_index);
  }
 }
 // Only change documented per-car racecraft layers; never power, grip, brakes,
@@ -99,7 +112,7 @@ static void add(Controller &ctl,const live::Car &car,const Spec &s,unsigned leve
  if(!layer.ok()){swofty::log("[toe] unavailable layer %s code=%d",s.key,int(layer.result()));return;}
  auto actual=car.get(s.key);
  swofty::log("[toe] layer car=%u %s base=%.3f target=%.3f readback=%.3f",car.index(),s.key,*before,target,actual?*actual:-1.f);
- ctl.layers.emplace_back(std::move(layer));++ctl.supported;
+ ctl.layers.emplace_back(std::move(layer));ctl.targets.emplace_back(s.key,target);++ctl.supported;
 }
 static void apply(Controller &ctl,const live::Car &car,Profile profile,unsigned level){
  ctl.clear();ctl.applied=profile;ctl.car=int(car.index());ctl.level=level;
@@ -113,133 +126,136 @@ static void maintain(Controller &ctl,const live::Car &car,Profile profile,unsign
  if(ctl.car!=int(car.index())||ctl.applied!=profile||ctl.level!=level||(ctl.supported==0&&ctl.retry>=5.0))
   apply(ctl,car,profile,level);
 }
-static bool max_driver(const tel::Participant &p){
+static bool max_driver(const std::string &p){
  std::string name;
- for(char ch:p.name){if(!ch)break;name.push_back(ch>='A'&&ch<='Z'?char(ch-'A'+'a'):ch);}
+ for(char ch:p){if(!ch)break;name.push_back(ch>='A'&&ch<='Z'?char(ch-'A'+'a'):ch);}
  while(!name.empty()&&name.back()==' ')name.pop_back();
  constexpr char surname[]="verstappen";
  const size_t n=sizeof(surname)-1;
  if(name.size()<n||name.compare(name.size()-n,n,surname)!=0)return false;
  return name.size()==n||name[name.size()-n-1]==' '||name[name.size()-n-1]=='.';
 }
-static bool title_close(const tel::Participant &rival){
+static bool title_close(unsigned race_number){
  auto rows=swofty::standings::drivers();
  const swofty::standings::Row *player=nullptr,*max=nullptr;
  unsigned players=0,matches=0;
  for(const auto &r:rows){
   if(swofty::standings::is_player(r)){player=&r;++players;}
-  if(!swofty::standings::is_player(r)&&r.race_number==rival.race_number&&rival.race_number>0){max=&r;++matches;}
+  if(!swofty::standings::is_player(r)&&r.race_number==race_number&&race_number>0){max=&r;++matches;}
  }
  auto season=swofty::standings::season();
  return players==1&&matches==1&&season&&season->scored>0&&!swofty::standings::complete(*season)&&
   std::abs(double(player->points)-double(max->points))<=25.0;
 }
-static bool eligible_car(const tel::CarState &c){
- constexpr unsigned bad=SWOFTY_CAR_FLAG_IN_PIT_LANE|SWOFTY_CAR_FLAG_RETIRED|SWOFTY_CAR_FLAG_DISQUALIFIED|SWOFTY_CAR_FLAG_FINISHED|SWOFTY_CAR_FLAG_IN_GARAGE;
- return c.version>=2 && (c.flags&SWOFTY_CAR_FLAG_LAP_DATA) && (c.flags&SWOFTY_CAR_FLAG_STATUS) &&
- !(c.flags&bad) && c.result_status==2 && c.driver_status==4 && c.pit_status==0 &&
- c.position>0 && c.position<=24 && c.fia_flag<3 && std::isfinite(c.speed);
+static bool eligible_car(const state::Car &c){
+ constexpr uint64_t required=SWOFTY_LIVE_HAVE_IDENT|SWOFTY_LIVE_HAVE_SPEED|SWOFTY_LIVE_HAVE_CLASS|SWOFTY_LIVE_HAVE_PROGRESS|SWOFTY_LIVE_HAVE_PIT;
+ if((c.have&required)!=required || !state::is_racer(c)||c.result_status!=2||c.position<1||c.position>32||
+    c.pit_state>=2||!std::isfinite(c.speed))return false;
+ if(auto p=state::pit_status(c);p&&*p!=0)return false;
+ if(auto detail=state::car_detail(c.vehicle)){
+   if(auto flag=state::fia_flag(*detail);flag&&*flag>=3)return false;
+   if(auto ds=state::driver_status(*detail);ds&&*ds!=state::DriverStatus::on_track)return false;
+ }
+ return true;
 }
 static void idle(const char* why){
- release();
- mfd::set_tone("nemesis",mfd::Tone::amber);
- status(why,mfd::Tone::amber);
+ release();mfd::set_tone("nemesis",mfd::Tone::amber);status(why,mfd::Tone::amber);
+}
+static void verify(Controller &ctl,const live::Car &car){
+ unsigned matched=0;
+ for(const auto& t:ctl.targets){auto v=car.get(t.first);if(v&&std::isfinite(*v)&&std::abs(*v-t.second)<=0.01f*std::max(1.f,std::abs(t.second)))++matched;}
+ if(matched!=ctl.verified){ctl.verified=matched;swofty::log("[toe] readback car=%u verified=%u accepted=%u",car.index(),matched,ctl.supported);}
 }
 static void tick(double dt,void*){
- if(!racing||paused)return;
+ std::lock_guard<std::recursive_mutex> guard(controller_lock);
+ if(!session_open||paused||swofty::view::paused())return;
  if(std::isfinite(dt)&&dt>0)elapsed+=std::min(dt,0.25);
  if(elapsed<0.25)return;
  teammate.retry+=elapsed;nemesis.retry+=elapsed;heartbeat+=elapsed;elapsed=0;
- if(!mfd::available() || !tel::available() || !live::available()){idle("API INDISPO");return;}
- tel::SessionState ss{};
- if(tel::session(&ss)!=tel::Result::ok || ss.version<2 || ss.udp_format==0 || ss.participant_count<2 ||
- ss.participant_count>24 || ss.player_index>=ss.participant_count ||
- (ss.packets_seen & ((1u<<2)|(1u<<4)|(1u<<7)))!=((1u<<2)|(1u<<4)|(1u<<7))){
-  idle("ATTENTE UDP");return;
+ unsigned rev=revision.load();if(rev!=seen_revision){release();seen_revision=rev;status("ORDRE RECU");}
+ const Mode requested=mode.load();const unsigned aggression=strength.load(), rivalmode=nemesis_mode.load();
+ if(!state::available()||!live::available()){idle("API INDISPO");return;}
+ auto ss=state::session();
+ constexpr uint64_t required=SWOFTY_LIVE_SHAVE_TYPE|SWOFTY_LIVE_SHAVE_CARS|SWOFTY_LIVE_SHAVE_PLAYER|SWOFTY_LIVE_SHAVE_SAFETY_CAR|SWOFTY_LIVE_SHAVE_RED_FLAG|SWOFTY_LIVE_SHAVE_YELLOW;
+ if(!ss||(ss->have&required)!=required||ss->cars<2||ss->cars>32||ss->player<0||unsigned(ss->player)>=ss->cars){idle("ATTENTE DATA");return;}
+ if(ss->type<15||ss->type>17){idle("HORS COURSE");return;}
+ if(ss->safety_car!=0||ss->red_flag||ss->yellow_sectors||ss->chequered){idle("COURSE NEUTRE");return;}
+ if(state::hud_visible(*ss)!=true || ss->watched>=0){idle("ATTENTE PISTE");return;}
+ auto pc=state::car(unsigned(ss->player));
+ if(!pc||!eligible_car(*pc)||!state::is_player(*pc)||state::ai_driving(*pc)){idle("PILOTE INACTIF");return;}
+ // A missed formation-lap hook is common on resumed races. Require an
+ // actual running race with progress, not merely session entry.
+ if(!activated){
+  auto lights=state::start_lights(*ss);
+  if((lights&&*lights!=0)||(!race_signal&&pc->lap<=0&&!(lights&&*lights==0&&pc->speed>8.f))){idle("ATTENTE DEPART");return;}
+  activated=true;swofty::log("[toe] active via native race state type=%u lap=%d player=%d event=%d",ss->type,pc->lap,ss->player,int(race_signal));
  }
- if(ss.safety_car_status!=0||ss.red_flag||ss.flag==SWOFTY_FLAG_YELLOW||ss.flag==SWOFTY_FLAG_RED){idle("COURSE NEUTRE");return;}
- tel::Participant player{};tel::CarState pc{};
- if(tel::participant(ss.player_index,&player)!=tel::Result::ok || player.version<2 || !player.name[0] ||
- player.ai_controlled || tel::car(ss.player_index,&pc)!=tel::Result::ok || !eligible_car(pc)){
-  idle("PILOTE INACTIF");return;
+ unsigned mate=32,matches=0,maxidx=32,maxmatches=0,maxnumber=0;
+ auto pd=state::car_detail(unsigned(ss->player));auto pb=state::team_badge(unsigned(ss->player));
+ for(unsigned i=0;i<ss->cars;++i){
+  if(i==unsigned(ss->player))continue;
+  auto q=state::car(i);if(!q||!state::is_racer(*q)||!state::ai_driving(*q))continue;
+  auto detail=state::car_detail(i);
+  bool same=false;
+  if(pd&&detail&&state::has(*pd,SWOFTY_LIVE_HAVE_IDENTITY)&&state::has(*detail,SWOFTY_LIVE_HAVE_IDENTITY))same=pd->team_id==detail->team_id;
+  else if(pb&&!pb->empty()){auto badge=state::team_badge(i);same=badge&&*badge==*pb;}
+  if(same){mate=i;++matches;}
+  auto name=state::driver_name(i);
+  bool ismax=name&&max_driver(*name);
+  if(!ismax&&detail){auto identity=state::driver_identity(*detail);ismax=identity&&max_driver(identity->last_name);}
+  if(ismax){maxidx=i;++maxmatches;maxnumber=detail?state::race_number(*detail).value_or(0):0;}
  }
- unsigned mate=24,matches=0,maxidx=24,maxmatches=0;
- tel::Participant maxp{};
- for(unsigned i=0;i<ss.participant_count;++i){
-  if(i==ss.player_index)continue;
-  tel::Participant q{};
-  if(tel::participant(i,&q)!=tel::Result::ok||q.version<2||!q.name[0]||!q.ai_controlled)continue;
-  if(q.team==player.team){mate=i;++matches;}
-  if(max_driver(q)){maxidx=i;maxp=q;++maxmatches;}
- }
- if(matches!=1)mate=24;
- if(maxmatches!=1)maxidx=24;
+ if(matches!=1)mate=32;if(maxmatches!=1)maxidx=32;
  auto roster=live::cars();
  auto findcar=[&](unsigned i){return std::find_if(roster.begin(),roster.end(),[&](const live::Car& c){return c.index()==i&&c.handle()!=nullptr&&c.is_ai();});};
- auto state=[&](unsigned i,tel::CarState &c){return i<ss.participant_count&&tel::car(i,&c)==tel::Result::ok&&eligible_car(c)&&c.ai_controlled;};
- auto input=[&](unsigned i,const tel::CarState &c){
-  toe::Input s{};s.eligible=true;s.front=c.position>1&&c.gap_front_ms>0&&c.gap_front_ms<=1800;
-  for(unsigned j=0;j<ss.participant_count;++j){
-   if(j==i)continue;
-   tel::CarState other{};
-   if(tel::car(j,&other)!=tel::Result::ok||!eligible_car(other)||other.lap!=c.lap)continue;
-   if(other.position==c.position+1&&other.gap_front_ms>0&&other.gap_front_ms<=1200)s.behind=true;
-   if(s.front&&other.position==c.position-1&&other.position>1&&other.gap_front_ms>0&&other.gap_front_ms<=1200)s.queue=true;
+ auto valid=[&](unsigned i)->std::optional<state::Car>{if(i>=ss->cars)return{};auto c=state::car(i);return c&&eligible_car(*c)&&state::ai_driving(*c)?c:std::nullopt;};
+ auto gap=[](const state::Car& c){return state::gap_ahead_ms(c).value_or(-1);};
+ auto input=[&](unsigned i,const state::Car &c){
+  toe::Input s{};s.eligible=true;s.front=c.position>1&&gap(c)>0&&gap(c)<=1800;
+  for(unsigned j=0;j<ss->cars;++j){
+   if(j==i)continue;auto other=state::car(j);
+   if(!other||!eligible_car(*other)||other->lap!=c.lap)continue;
+   if(other->position==c.position+1&&gap(*other)>0&&gap(*other)<=1200)s.behind=true;
+   if(s.front&&other->position==c.position-1&&other->position>1&&gap(*other)>0&&gap(*other)<=1200)s.queue=true;
   }
-  s.low_energy=(std::isfinite(c.ers_store)&&c.ers_store>=0&&c.ers_store<400000.f)||
-     (std::isfinite(c.fuel_laps)&&c.fuel_laps< -0.4f);
-  return s;
+  auto energy=state::ers_fraction(c);s.low_energy=energy&&*energy<0.1f;return s;
  };
- auto near_player=[&](const tel::CarState &c){
-  if(c.lap!=pc.lap)return false;
-  if(c.position==pc.position+1)return c.gap_front_ms>0&&c.gap_front_ms<=2500;
-  if(pc.position==c.position+1)return pc.gap_front_ms>0&&pc.gap_front_ms<=2500;
+ auto near_player=[&](const state::Car &c){
+  if(c.lap!=pc->lap)return false;
+  if(c.position==pc->position+1)return gap(c)>0&&gap(c)<=2500;
+  if(pc->position==c.position+1)return gap(*pc)>0&&gap(*pc)<=2500;
   return false;
  };
- // Remove stale layers before reassigning either controller to a different car.
  if(teammate.car>=0&&teammate.car!=int(mate))teammate.clear();
  if(nemesis.car>=0&&(nemesis.car!=int(maxidx)||maxidx==mate))nemesis.clear();
- tel::CarState mc{};auto mi=findcar(mate);
- if(state(mate,mc)&&mi!=roster.end()){
-  auto s=input(mate,mc);
-  auto profile=toe::decide(mode,s);
-  unsigned level=strength;
-  // One controller per car. Explicit team orders (including NATIF) win.
-  if(mate==maxidx&&mode==Mode::Auto&&nemesis_mode){
-   const bool close=near_player(mc);
-   const bool title=title_close(maxp);
-   profile=toe::nemesis_decide(nemesis_mode,s,close,title);
-   level=toe::nemesis_strength(nemesis_mode,close,title);
-  }
-  maintain(teammate,*mi,profile,level);
-  if(profile==Profile::Native)status(mode==Mode::Native?"ORDRES NATIFS":"AUTO - LIBRE");
+ auto mc=valid(mate);auto mi=findcar(mate);
+ if(mc&&mi!=roster.end()){
+  auto s=input(mate,*mc);auto profile=toe::decide(requested,s);unsigned level=aggression;
+  if(mate==maxidx&&requested==Mode::Auto&&rivalmode){bool close=near_player(*mc),title=title_close(maxnumber);profile=toe::nemesis_decide(rivalmode,s,close,title);level=toe::nemesis_strength(rivalmode,close,title);}
+  maintain(teammate,*mi,profile,level);verify(teammate,*mi);
+  if(profile==Profile::Native)status(requested==Mode::Native?"ORDRES NATIFS":"AUTO - LIBRE");
   else if(!teammate.supported)status("CHAMPS INDISPO",mfd::Tone::amber);
-  else status(pname(profile),profile==Profile::Calm?mfd::Tone::amber:mfd::Tone::green);
+  else if(!teammate.verified)status("ATTENTE ECRITURE",mfd::Tone::amber);
+  else {char label[17];std::snprintf(label,sizeof(label),"%s %u/%u",pname(profile),teammate.verified,teammate.supported);status(label,teammate.verified==teammate.supported?mfd::Tone::green:mfd::Tone::amber);}
  }else{teammate.clear();status("EQUIPIER ABSENT",mfd::Tone::amber);}
- tel::CarState rc{};auto ri=findcar(maxidx);
- if(nemesis_mode&&maxidx!=mate&&state(maxidx,rc)&&ri!=roster.end()){
-  auto s=input(maxidx,rc);bool close=near_player(rc),title=title_close(maxp);
-  auto profile=toe::nemesis_decide(nemesis_mode,s,close,title);
-  maintain(nemesis,*ri,profile,toe::nemesis_strength(nemesis_mode,close,title));
-  mfd::set_tone("nemesis",nemesis.supported?mfd::Tone::red:mfd::Tone::amber);
- }else{
-  nemesis.clear();
-  mfd::set_tone("nemesis",!nemesis_mode?mfd::Tone::white:
-    (maxidx==mate&&mode==Mode::Auto&&teammate.supported?mfd::Tone::red:mfd::Tone::amber));
- }
+ auto rc=valid(maxidx);auto ri=findcar(maxidx);
+ if(rivalmode&&maxidx!=mate&&rc&&ri!=roster.end()){
+  auto s=input(maxidx,*rc);bool close=near_player(*rc),title=title_close(maxnumber);
+  auto profile=toe::nemesis_decide(rivalmode,s,close,title);
+  maintain(nemesis,*ri,profile,toe::nemesis_strength(rivalmode,close,title));verify(nemesis,*ri);
+  mfd::set_tone("nemesis",nemesis.verified?mfd::Tone::red:mfd::Tone::amber);
+ }else{nemesis.clear();mfd::set_tone("nemesis",!rivalmode?mfd::Tone::white:(maxidx==mate&&requested==Mode::Auto&&teammate.verified?mfd::Tone::red:mfd::Tone::amber));}
  if(heartbeat>=10){
-  heartbeat=0;
-  swofty::log("[toe] teammate=%u mode=%d profile=%s accepted=%u Max=%u mode=%u profile=%s accepted=%u player=P%d",
-    mate,int(mode),pname(teammate.applied),teammate.supported,maxidx,nemesis_mode,pname(nemesis.applied),nemesis.supported,pc.position);
+  heartbeat=0;swofty::log("[toe] teammate=%u mode=%d profile=%s accepted=%u verified=%u Max=%u mode=%u profile=%s accepted=%u verified=%u player=P%d",mate,int(requested),pname(teammate.applied),teammate.supported,teammate.verified,maxidx,rivalmode,pname(nemesis.applied),nemesis.supported,nemesis.verified,pc->position);
  }
 }
 SWOFTY_ON_LOAD {
- auto a=ev::subscribe("session.start",reset);auto b=ev::subscribe("race.start",start);
+ auto a=ev::subscribe("session.start",session_start);auto b=ev::subscribe("race.start",start);
  auto c=ev::subscribe("session.end",reset);auto d=ev::subscribe("session.unload",reset);
  ev::subscribe("pause",pause_cb);ev::subscribe("resume",resume_cb);
  ev::on<mfd::events::Row>().after(row);
  auto t=ev::on_frame(tick);
- swofty::log("[toe] v0.2.0 loaded | session=%s race=%s end=%s unload=%s tick=%s | experimental racecraft only",
+ swofty::log("[toe] v0.3.0 loaded | session=%s race=%s end=%s unload=%s tick=%s | experimental racecraft only",
  ev::name(a),ev::name(b),ev::name(c),ev::name(d),ev::name(t));
 }
 SWOFTY_ADDON()

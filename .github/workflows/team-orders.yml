@@ -25,6 +25,6 @@ jobs:
           cp README.md package/takagi.team-orders-enhanced/
       - uses: actions/upload-artifact@v4
         with:
-          name: TeamOrdersEnhanced-v0.2.0-experimental
+          name: TeamOrdersEnhanced-v0.3.0-experimental
           path: package/
           if-no-files-found: error
