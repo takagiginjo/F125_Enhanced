@@ -1,0 +1,24 @@
+name: Windows GRID Legends Probe
+on:
+  workflow_dispatch:
+  push:
+    branches: [grid-legends-probe]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch SDK
+        run: git clone --depth 1 --branch v6.8.0 https://github.com/crosire/reshade.git sdk
+      - name: Configure
+        run: cmake -S grid-probe -B grid-build -A x64 "-DRESHADE_INCLUDE=${{ github.workspace }}/sdk/include"
+      - name: Build
+        run: cmake --build grid-build --config Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GRIDLegendsProbe-v0.1.0
+          path: |
+            grid-build/Release/GRIDLegendsProbe.addon64
+            grid-probe/GRIDLegendsProbe.ini
+            grid-probe/README.md
+          if-no-files-found: error

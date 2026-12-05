@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.20)
+project(GRIDLegendsProbe LANGUAGES CXX)
+set(RESHADE_INCLUDE "" CACHE PATH "ReShade SDK include directory")
+add_library(GRIDLegendsProbe SHARED lighting_probe.cpp)
+target_include_directories(GRIDLegendsProbe PRIVATE "${RESHADE_INCLUDE}")
+target_compile_features(GRIDLegendsProbe PRIVATE cxx_std_17)
+set_target_properties(GRIDLegendsProbe PROPERTIES PREFIX "" SUFFIX ".addon64")
