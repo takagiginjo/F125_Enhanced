@@ -47,8 +47,16 @@ inline bool expand_vector(std::vector<W>& a){
  std::vector<W> last(a.begin()+945,a.begin()+1128);
  factors(last,6,31.f/32.f,31.f/32.f);
  out.insert(out.end(),last.begin(),last.end());
- // r1.z already contains center + accumulated accepted sample weights.
+ // The original final DIV reads RGB from r0.yzw, NOT r3.xyz.
+ // Our replicated pair/single blocks accumulate all accepted RGB in r3.xyz.
+ // Reconstruct the original terminal packing (r3.xxyz -> r0.yzw)
+ // before copying r1.z (center + accepted tap weights) into r0.x.
+ // Use the exact source swizzle witnessed at native DWORD 1870.
+ if(a[1865]!=0x07000000||a[1866]!=0x001000e2||a[1870]!=0x00100906||
+    a[1871]!=3||a[1872]!=0x07000000||a[1882]!=0x00100796)return false;
+ const W numerator[]={0x05000036,0x001000e2,0,0x00100906,3};
  const W denominator[]={0x05000036,0x00100012,0,0x0010002a,1};
+ out.insert(out.end(),std::begin(numerator),std::end(numerator));
  out.insert(out.end(),std::begin(denominator),std::end(denominator));
  out.insert(out.end(),a.begin()+1879,a.end());
  a.swap(out);a[1]=W(a.size());return true;
