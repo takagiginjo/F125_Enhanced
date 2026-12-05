@@ -13,13 +13,25 @@ jobs:
         run: |
           git clone --depth 1 --branch v6.8.0 https://github.com/crosire/reshade.git sdk
           git -C sdk submodule update --init deps/imgui
+      - name: Fetch upscaler SDKs
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch v1.3.4 https://github.com/TsudaKageyu/minhook.git minhook
+          git init xess-sdk
+          git -C xess-sdk remote add origin https://github.com/intel/xess.git
+          git -C xess-sdk fetch --depth 1 origin de0fb9c1c510661c571164e1418ceca8101dab69
+          git -C xess-sdk checkout --detach FETCH_HEAD
+          git init dlss-sdk
+          git -C dlss-sdk remote add origin https://github.com/NVIDIA/DLSS.git
+          git -C dlss-sdk fetch --depth 1 origin 9981c6350dc58c0ce21f024fd65e31e851c31689
+          git -C dlss-sdk checkout --detach FETCH_HEAD
       - name: Configure
-        run: cmake -S grid-enhanced -B grid-enhanced-build -A x64 "-DRESHADE_INCLUDE=${{ github.workspace }}/sdk/include"
+        run: cmake -S grid-enhanced -B grid-enhanced-build -A x64 "-DRESHADE_INCLUDE=${{ github.workspace }}/sdk/include" "-DXESS_ROOT=${{ github.workspace }}/xess-sdk" "-DDLSS_ROOT=${{ github.workspace }}/dlss-sdk" "-DMINHOOK_ROOT=${{ github.workspace }}/minhook"
       - name: Build
         run: cmake --build grid-enhanced-build --config Release
       - uses: actions/upload-artifact@v4
         with:
-          name: GRIDLegendsEnhanced-v0.1-experimental
+          name: GRIDLegendsEnhanced-v0.2-experimental
           path: |
             grid-enhanced-build/Release/GRIDLegendsEnhanced.addon64
             grid-enhanced/GRIDLegendsEnhanced.ini

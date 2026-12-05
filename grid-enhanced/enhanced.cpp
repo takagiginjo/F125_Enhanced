@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include <cstdio>
 #include "dxbc_patch.hpp"
+#include "upscaler.hpp"
 using namespace reshade::api;
 static_assert(RESHADE_API_VERSION==20);
 namespace {
@@ -25,12 +26,22 @@ void save(const char*key,int v){char s[16];snprintf(s,sizeof(s),"%d",v);WritePri
 void overlay(effect_runtime*){
  int s=shutter.load(),b=bloom.load(),g=grade.load();
  char sl[32],bl[32];snprintf(sl,sizeof(sl),"%d%%%%",shutter_steps[s]);snprintf(bl,sizeof(bl),"%d%%%%",bloom_steps[b]);
- ImGui::TextUnformatted("Native graphics — experimental v0.1");
+ ImGui::TextUnformatted("Native graphics — experimental v0.2");
  if(ImGui::SliderInt("Shutter speed",&s,0,6,sl)){shutter.store(s);save("ShutterSpeed",shutter_steps[s]);}
  if(ImGui::SliderInt("Bloom intensity",&b,0,5,bl)){bloom.store(b);save("Bloom",bloom_steps[b]);}
  if(ImGui::Combo("Atmosphere",&g,"Original\0Cold Motorsport\0Rockport 2005 (tint preview)\0")){grade.store(g);save("Grade",g);}
  if(ImGui::Button("Restore defaults")){shutter.store(2);bloom.store(2);grade.store(0);save("ShutterSpeed",50);save("Bloom",100);save("Grade",0);}
  ImGui::TextUnformatted("Native sample count retained. Missing variants fall back to stock.");
+ ImGui::Separator();
+ ImGui::TextUnformatted("Temporal upscaling (experimental)");
+ int backend=grid_upscale::mode();
+ if(ImGui::Combo("XeSS backend",&backend,"Native XeSS\0DLSS Super Resolution\0"))grid_upscale::set_mode(backend);
+ const char* states[]={"hook unavailable","waiting / native XeSS","DLSS active","XeSS fallback","DLSS error"};
+ ImGui::Text("Status: %s",states[grid_upscale::state()]);
+ ImGui::Text("Render %ux%u -> %ux%u",grid_upscale::input_width(),grid_upscale::input_height(),grid_upscale::output_width(),grid_upscale::output_height());
+ ImGui::Text("DLSS evaluations: %u",grid_upscale::evaluated());
+ ImGui::TextUnformatted("Select XeSS in game; quality follows native resolution.");
+ if(grid_upscale::needs_restart())ImGui::TextUnformatted("Restart required after error / unsupported resize.");
 }
 void init_pipeline(device*dev,pipeline_layout layout,uint32_t count,const pipeline_subobject*subs,pipeline orig){
  if(internal||dev->get_api()!=device_api::d3d12||!subs)return;
@@ -64,7 +75,7 @@ void bind(command_list*cl,pipeline_stage stages,pipeline p){
  if(target.handle){internal=true;cl->bind_pipeline(stages,target);internal=false;}
 }
 }
-extern "C" __declspec(dllexport) const char* NAME="GRID Legends Enhanced v0.1";
+extern "C" __declspec(dllexport) const char* NAME="GRID Legends Enhanced v0.2";
 extern "C" __declspec(dllexport) const char* DESCRIPTION="Native compute shader shutter, bloom and atmospheric tint experiments";
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE a,HMODULE r){
  if(!reshade::register_addon(a,r))return false;
@@ -72,6 +83,7 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE a,HMODULE r){
  shutter.store(nearest(GetPrivateProfileIntA("Graphics","ShutterSpeed",50,ini),shutter_steps,7));
  bloom.store(nearest(GetPrivateProfileIntA("Graphics","Bloom",100,ini),bloom_steps,6));
  grade.store(std::clamp(int(GetPrivateProfileIntA("Graphics","Grade",0,ini)),0,2));
+ grid_upscale::init();
  reshade::register_overlay("GRID Legends Enhanced",overlay);
  reshade::register_event<reshade::addon_event::init_pipeline>(init_pipeline);
  reshade::register_event<reshade::addon_event::destroy_pipeline>(destroy_pipeline);
@@ -79,6 +91,7 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE a,HMODULE r){
  return true;
 }
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE a,HMODULE r){
+ grid_upscale::shutdown();
  reshade::unregister_overlay("GRID Legends Enhanced",overlay);
  reshade::unregister_event<reshade::addon_event::bind_pipeline>(bind);
  reshade::unregister_event<reshade::addon_event::destroy_pipeline>(destroy_pipeline);
