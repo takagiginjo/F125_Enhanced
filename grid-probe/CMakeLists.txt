@@ -17,3 +17,6 @@ target_compile_features(GRIDFovSourceProbe PRIVATE cxx_std_17)
 
 add_executable(GRIDCockpitFovAnchor cockpit_anchor.cpp)
 target_compile_features(GRIDCockpitFovAnchor PRIVATE cxx_std_17)
+
+add_executable(GRIDChaseCameraWatch chase_watch.cpp)
+target_compile_features(GRIDChaseCameraWatch PRIVATE cxx_std_17)

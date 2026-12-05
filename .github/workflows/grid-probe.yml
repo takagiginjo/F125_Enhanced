@@ -20,15 +20,18 @@ jobs:
         run: .\grid-build\Release\GRIDFovSourceProbe.exe --self-test
       - name: Cockpit anchor self-test
         run: .\grid-build\Release\GRIDCockpitFovAnchor.exe --self-test
+      - name: Chase matcher self-test
+        run: .\grid-build\Release\GRIDChaseCameraWatch.exe --self-test
       - uses: actions/upload-artifact@v4
         with:
-          name: GRIDLegendsProbe-v0.6-cockpit-anchor
+          name: GRIDLegendsProbe-v0.7-chase-watch
           path: |
             grid-build/Release/GRIDLegendsProbe.addon64
             grid-build/Release/GRIDCareerRuntimeProbe.exe
             grid-build/Release/GRIDCameraRuntimeProbe.exe
             grid-build/Release/GRIDFovSourceProbe.exe
             grid-build/Release/GRIDCockpitFovAnchor.exe
+            grid-build/Release/GRIDChaseCameraWatch.exe
             grid-probe/GRIDLegendsProbe.ini
             grid-probe/README.md
             grid-probe/Probe-CareerAssets.ps1
