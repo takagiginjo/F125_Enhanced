@@ -10,6 +10,9 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <array>
+#include <cmath>
+#include <cstring>
 using namespace reshade::api;
 static_assert(RESHADE_API_VERSION == 20, "ReShade 6.8.0 required");
 namespace {
@@ -27,6 +30,51 @@ FILE *trace=nullptr;
 uint64_t trace_until=0, trace_lines=0;
 bool f8_down=false;
 bool capture_all=false;
+bool f9_down=false;
+uint64_t camera_until=0,camera_samples=0;
+FILE* camera_file=nullptr;
+struct map_record {const void* data=nullptr;uint64_t bytes=0;};
+std::unordered_map<uint64_t,map_record> camera_maps;
+// Capture only exact-sized reflected scene-buffer uploads. No arbitrary
+// process reads, no GPU mapping initiated by us and no writes.
+void camera_sample(const void* data,uint64_t bytes,const char* source){
+ if(!camera_file||frames>=camera_until||camera_samples>=2048||!data||
+    (bytes!=10528&&bytes!=10752))return;
+ const auto* b=static_cast<const unsigned char*>(data);
+ float proj[16],plain[16],position[4];
+ memcpy(proj,b+576,sizeof proj);memcpy(plain,b+640,sizeof plain);memcpy(position,b+976,sizeof position);
+ for(float v:plain)if(!std::isfinite(v))return;
+ for(float v:position)if(!std::isfinite(v))return;
+ float x=std::abs(plain[0]),y=std::abs(plain[5]);
+ // Perspective matrix candidate, in either row/column order; reject
+ // orthographic matrices and impossible FOV/aspect values.
+ if(x<0.2f||x>12.f||y<0.2f||y>12.f||y/x<0.5f||y/x>4.f||
+    std::abs(plain[15])>0.001f||
+    (std::abs(std::abs(plain[11])-1.f)>0.01f&&std::abs(std::abs(plain[14])-1.f)>0.01f))return;
+ fprintf(camera_file,"%llu\t%s\t%llu\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f",
+  (unsigned long long)frames,source,(unsigned long long)bytes,2.f*std::atan(1.f/x)*57.2957795f,
+  2.f*std::atan(1.f/y)*57.2957795f,y/x,position[0],position[1],position[2]);
+ for(float v:proj)fprintf(camera_file,"\t%.8g",v);
+ for(float v:plain)fprintf(camera_file,"\t%.8g",v);
+ fputc('\n',camera_file);++camera_samples;
+}
+void camera_map(device* d,resource r,uint64_t offset,uint64_t size,map_access,void** data){
+ if(d->get_api()!=device_api::d3d12||!data||!*data)return;
+ if(size!=10528&&size!=10752)return;
+ std::lock_guard<std::mutex> g(guard);
+ if(camera_maps.size()<256)camera_maps[r.handle]={*data,size};
+}
+void camera_unmap(device* d,resource r){
+ if(d->get_api()!=device_api::d3d12)return;
+ std::lock_guard<std::mutex> g(guard);auto i=camera_maps.find(r.handle);
+ if(i==camera_maps.end())return;camera_sample(i->second.data,i->second.bytes,"unmap");camera_maps.erase(i);
+}
+bool camera_update(device* d,const void* data,resource,uint64_t,uint64_t size){
+ if(d->get_api()!=device_api::d3d12|| (size!=10528&&size!=10752))return false;
+ std::lock_guard<std::mutex> g(guard);camera_sample(data,size,"update");return false;
+}
+void camera_destroy(device*,resource r){std::lock_guard<std::mutex> g(guard);camera_maps.erase(r.handle);}
+
 uint64_t hash(const void *p,size_t n) {
     uint64_t h=14695981039346656037ull;
     auto b=static_cast<const unsigned char*>(p);
@@ -65,18 +113,18 @@ void on_pipeline(device *dev,pipeline_layout,uint32_t count,const pipeline_subob
     shaders sh;
     for(uint32_t i=0;i<count;++i){
         const auto &s=subs[i];
-        bool ps=s.type==pipeline_subobject_type::pixel_shader,cs=s.type==pipeline_subobject_type::compute_shader;
-        if((!ps&&!cs)||!s.data||s.count!=1)continue;
+        bool ps=s.type==pipeline_subobject_type::pixel_shader,cs=s.type==pipeline_subobject_type::compute_shader,vs=s.type==pipeline_subobject_type::vertex_shader;
+        if((!ps&&!cs&&!vs)||!s.data||s.count!=1)continue;
         const auto &d=*static_cast<const shader_desc*>(s.data);
         if(!d.code||!d.code_size)continue;
         auto h=hash(d.code,d.code_size);
         auto it=entries.find(h);
         if(it==entries.end()){
             if(entries.size()>=max_shaders)continue;
-            it=entries.emplace(h,entry{ps?"PS":"CS",classify(d.code,d.code_size),0,0,0,d.code_size,false}).first;
+            it=entries.emplace(h,entry{ps?"PS":cs?"CS":"VS",classify(d.code,d.code_size),0,0,0,d.code_size,false}).first;
         }
         dump(h,it->second,d);
-        if(ps)sh.ps=h;else sh.cs=h;
+        if(ps)sh.ps=h;else if(cs)sh.cs=h;
     }
     if(sh.ps||sh.cs)pipelines[p.handle]=sh;
 }
@@ -129,11 +177,24 @@ void on_present(command_queue *q,swapchain*,const rect*,const rect*,uint32_t,con
         snapshot();
     }
     f8_down=down;
+    bool cam=(GetAsyncKeyState(VK_F9)&0x8000)!=0;
+    if(cam&&!f9_down){
+        if(camera_file)fclose(camera_file);camera_file=nullptr;
+        auto name=std::wstring(L"camera_candidates_")+std::to_wstring(frames)+L".tsv";
+        if(!_wfopen_s(&camera_file,(folder/name).c_str(),L"w")&&camera_file){
+            fprintf(camera_file,"frame\tsource\tbytes\thfov_deg\tvfov_deg\taspect\tcamera_x\tcamera_y\tcamera_z");
+            for(int j=0;j<16;j++)fprintf(camera_file,"\tprojection_%d",j);
+            for(int j=0;j<16;j++)fprintf(camera_file,"\tprojection_nj_%d",j);
+            fputc('\n',camera_file);camera_until=frames+120;camera_samples=0;
+        }
+    }
+    f9_down=cam;
+    if(camera_file&&(frames>=camera_until||camera_samples>=2048)){fclose(camera_file);camera_file=nullptr;}
     if(trace&&(frames>=trace_until||trace_lines>=100000)){fclose(trace);trace=nullptr;snapshot();}
     if(frames%300==0)snapshot();
 }
 }
-extern "C" __declspec(dllexport) const char *NAME="GRID Legends Shader and Lighting Probe v0.1";
+extern "C" __declspec(dllexport) const char *NAME="GRID Legends Camera and Shader Probe v0.2";
 extern "C" __declspec(dllexport) const char *DESCRIPTION="Read-only D3D12 lighting shader inventory and targeted capture";
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime){
     if(!reshade::register_addon(addon,runtime))return false;
@@ -145,6 +206,10 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime){
     if(ec){reshade::unregister_addon(addon,runtime);return false;}
     capture_all=GetPrivateProfileIntA("Capture","AllShaders",1,".\\GRIDLegendsProbe.ini")!=0;
     budget=uint64_t(std::clamp<unsigned>(GetPrivateProfileIntA("Capture","BudgetMiB",512,".\\GRIDLegendsProbe.ini"),64,2048))*1024*1024;
+    reshade::register_event<reshade::addon_event::map_buffer_region>(camera_map);
+    reshade::register_event<reshade::addon_event::unmap_buffer_region>(camera_unmap);
+    reshade::register_event<reshade::addon_event::update_buffer_region>(camera_update);
+    reshade::register_event<reshade::addon_event::destroy_resource>(camera_destroy);
     reshade::register_event<reshade::addon_event::init_pipeline>(on_pipeline);
     reshade::register_event<reshade::addon_event::destroy_pipeline>(on_destroy);
     reshade::register_event<reshade::addon_event::bind_pipeline>(on_bind);
@@ -158,6 +223,10 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime){
     return true;
 }
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon,HMODULE runtime){
+    reshade::unregister_event<reshade::addon_event::map_buffer_region>(camera_map);
+    reshade::unregister_event<reshade::addon_event::unmap_buffer_region>(camera_unmap);
+    reshade::unregister_event<reshade::addon_event::update_buffer_region>(camera_update);
+    reshade::unregister_event<reshade::addon_event::destroy_resource>(camera_destroy);
     reshade::unregister_event<reshade::addon_event::present>(on_present);
     reshade::unregister_event<reshade::addon_event::draw_or_dispatch_indirect>(on_indirect);
     reshade::unregister_event<reshade::addon_event::dispatch>(on_dispatch);
@@ -168,6 +237,6 @@ extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon,HMODULE runtime)
     reshade::unregister_event<reshade::addon_event::bind_pipeline>(on_bind);
     reshade::unregister_event<reshade::addon_event::destroy_pipeline>(on_destroy);
     reshade::unregister_event<reshade::addon_event::init_pipeline>(on_pipeline);
-    {std::lock_guard<std::mutex>g(guard);if(trace){fclose(trace);trace=nullptr;}snapshot();bound.clear();pipelines.clear();entries.clear();}
+    {std::lock_guard<std::mutex>g(guard);if(trace){fclose(trace);trace=nullptr;}if(camera_file){fclose(camera_file);camera_file=nullptr;}camera_maps.clear();snapshot();bound.clear();pipelines.clear();entries.clear();}
     reshade::unregister_addon(addon,runtime);
 }

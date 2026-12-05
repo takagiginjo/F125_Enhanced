@@ -16,9 +16,10 @@ jobs:
         run: cmake --build grid-build --config Release
       - uses: actions/upload-artifact@v4
         with:
-          name: GRIDLegendsProbe-v0.1.0
+          name: GRIDLegendsProbe-v0.2-camera-career
           path: |
             grid-build/Release/GRIDLegendsProbe.addon64
             grid-probe/GRIDLegendsProbe.ini
             grid-probe/README.md
+            grid-probe/Probe-CareerAssets.ps1
           if-no-files-found: error
