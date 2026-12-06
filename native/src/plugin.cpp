@@ -88,8 +88,11 @@ static void session_start(const SwoftyEvent* e,void* u){
 }
 static void start(const SwoftyEvent*,void*){
  std::lock_guard<std::recursive_mutex> guard(controller_lock);
+ // Race start is a new binding boundary, including when session.start was missed.
+ swofty::log("[toe] race start rebind old teammate=%d handle=%p rival=%d handle=%p",teammate.car,teammate.handle,nemesis.car,nemesis.handle);
+ release();ids.clear();last_decision.clear();activated=false;
  session_open=true;race_signal=true;
- swofty::log("[toe] race start witness received");
+ swofty::log("[toe] race start witness received; fresh bindings armed");
 }
 static void pause_cb(const SwoftyEvent*,void*){std::lock_guard<std::recursive_mutex> guard(controller_lock);paused=true;release();ids.clear();last_decision.clear();status("PAUSE");}
 static void resume_cb(const SwoftyEvent*,void*){std::lock_guard<std::recursive_mutex> guard(controller_lock);paused=false;}
@@ -110,11 +113,11 @@ static void row(const mfd::events::Row &e,const ev::Context &){
 // controller inputs, AI ownership, collision logic, pit strategy, fuel or ERS.
 struct Spec{const char* key;float gentle,hard;};
 static constexpr Spec attack[]={
- {"ai.overtake.attacker_close_enough_car_lengths",3.5f,5.0f},
- {"ai.overtake.close_range_car_lengths_to_start_overtake",1.8f,2.8f},
- {"ai.overtake.close_range_car_lengths_to_continue_overtake",2.3f,3.2f},
+ {"ai.overtake.attacker_close_enough_car_lengths",3.5f,7.0f},
+ {"ai.overtake.close_range_car_lengths_to_start_overtake",1.8f,4.0f},
+ {"ai.overtake.close_range_car_lengths_to_continue_overtake",2.3f,5.0f},
  {"ai.space_seeking.car_in_front_needed",2.f,1.f},
- {"ai.space_seeking.total_queue_needed",3.f,2.f}
+ {"ai.space_seeking.total_queue_needed",3.f,1.f}
 };
 static constexpr Spec defend[]={
  {"ai.blocking.max_blocking_distance",22.f,32.f},
@@ -132,7 +135,8 @@ static void add(Controller &ctl,const live::Car &car,const Spec &s,unsigned leve
  auto id=live::field(s.key);
  if(!id){swofty::log("[toe] field lookup unavailable car=%u key=%s",car.index(),s.key);return;}
  // Readback is handled by the throttled verification pass.
- const float target=s.gentle+(s.hard-s.gentle)*(float(level)*0.5f);
+ float target=s.gentle+(s.hard-s.gentle)*(float(std::min(level,2u))*0.5f);
+ if(std::strcmp(s.key,"ai.space_seeking.car_in_front_needed")==0||std::strcmp(s.key,"ai.space_seeking.total_queue_needed")==0)target=std::round(target);
  // Explicit per-car orders override lower-priority general racecraft layers
  // only while held. Clearing this controller reveals the other layers.
  auto layer=live::Layer::set(live::Cars::car(car),s.key,target,10);
@@ -143,6 +147,7 @@ static void add(Controller &ctl,const live::Car &car,const Spec &s,unsigned leve
  ctl.layers.emplace_back(std::move(layer));ctl.targets.emplace_back(s.key,target);++ctl.supported;
 }
 static void apply(Controller &ctl,const live::Car &car,Profile profile,unsigned level){
+ swofty::log("[toe] bind profile=%s old_car=%d old_handle=%p new_car=%u new_handle=%p",pname(profile),ctl.car,ctl.handle,car.index(),car.handle());
  ctl.clear();ctl.applied=profile;ctl.car=int(car.index());ctl.handle=car.handle();ctl.level=level;
  if(profile==Profile::Attack||profile==Profile::Battle)for(auto &s:attack)add(ctl,car,s,level);
  if(profile==Profile::Defend||profile==Profile::Battle)for(auto &s:defend)add(ctl,car,s,level);
@@ -375,7 +380,7 @@ SWOFTY_ON_LOAD {
  ev::subscribe("pause",pause_cb);ev::subscribe("resume",resume_cb);
  ev::on<mfd::events::Row>().after(row);
  auto t=ev::on_frame(tick);
- swofty::log("[toe] v0.3.4 recovery experiment loaded | combat duel=5000ms rival duel=2500ms | session=%s race=%s end=%s unload=%s tick=%s | experimental racecraft only",
+ swofty::log("[toe] v0.3.4 race rebind and overtaking experiment loaded | combat duel=5000ms rival duel=2500ms | session=%s race=%s end=%s unload=%s tick=%s | experimental racecraft only",
  ev::name(a),ev::name(b),ev::name(c),ev::name(d),ev::name(t));
 }
 SWOFTY_ADDON()
