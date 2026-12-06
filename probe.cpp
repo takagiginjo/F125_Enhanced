@@ -141,7 +141,7 @@ static std::atomic<unsigned> swaps{0};
 static std::unordered_set<uint64_t> logged_binds;
 static std::atomic<int> soft_rejection{0};
 static std::unordered_map<uint64_t,std::array<pipeline,28>> soft_clones;
-struct light_set { int kind=-1; uint64_t hash=0; std::array<pipeline,lighting::step_count*5> variants{}; pipeline test{}; };
+struct light_set { int kind=-1; uint64_t hash=0; std::array<pipeline,lighting::step_count*lighting::grade_variant_count> variants{}; pipeline test{}; };
 static std::unordered_map<uint64_t,light_set> light_clones;
 static std::unordered_set<uint64_t> light_logged;
 struct light_record { pipeline original{},bound{}; pipeline_stage stages{}; int v=-1,g=-1;bool test=false; };
@@ -152,7 +152,7 @@ static void log_lighting_ui(const char *reason){
     std::lock_guard<std::mutex> lock(guard);
     if(!logfile)return;
     fprintf(logfile,"Lighting UI %s grade=%d test=%d",reason,lighting::grade.load(),lighting::bloom_test.load()?1:0);
-    fprintf(logfile," edge=%d",bloom_edge_test.load());
+    fprintf(logfile," edge=%d rockport=%d variant=%d",bloom_edge_test.load(),lighting::rockport.load()*25,lighting::grade_variant());
     for(int i=0;i<lighting::Count;++i)fprintf(logfile," %s=%d",lighting::keys[i],lighting::steps[lighting::values[i].load()]);
     fprintf(logfile,"\n");fflush(logfile);
 }
@@ -166,7 +166,7 @@ static void save_bloom_edge(int edge){
     }
 }
 static pipeline select_light(const light_set &s,int &v,int &g,bool &test){
-    v=lighting::values[s.kind].load();g=s.kind==lighting::Bloom?lighting::grade.load():0;
+    v=lighting::values[s.kind].load();g=s.kind==lighting::Bloom?lighting::grade_variant():0;
     int edge=bloom_edge_test.load();
     if(edge && s.kind==lighting::Radius)v=edge==1?lighting::neutral:5; // 100 or 150%
     if(edge && s.kind==lighting::Threshold)v=edge==1?lighting::neutral:2; // 100 or 75%
@@ -232,6 +232,12 @@ static void overlay(effect_runtime *) {
     if(ImGui::Combo("Apply visual preset",&g,lighting::grade_names)){lighting::apply_preset(g);log_lighting_ui("preset");}
     g=lighting::grade.load();
     if(ImGui::Combo("Colour grade",&g,lighting::grade_names)){lighting::grade.store(g);lighting::save();log_lighting_ui("grade");}
+    int rp=lighting::rockport.load();
+    char rp_fmt[16];snprintf(rp_fmt,sizeof(rp_fmt),"%d%%%%",rp*25);
+    if(ImGui::SliderInt("Rockport atmosphere",&rp,0,8,rp_fmt)){
+        lighting::rockport.store(rp);lighting::grade.store(5);lighting::save();log_lighting_ui("rockport");
+    }
+    if(g==5)ImGui::TextUnformatted("Rockport: warm amber balance and reduced saturation. 0% = native grade.");
     for(int i=0;i<lighting::Count;++i){
         int v=lighting::values[i].load();
         ImGui::PushID(i);
@@ -324,7 +330,7 @@ static void on_pipeline(device *dev,pipeline_layout layout,uint32_t count,const 
             light_set ls;ls.kind=lk;ls.hash=h;
             std::vector<pipeline_subobject> copy(subs,subs+count);
             internal=true;
-            for(int g=0;g<(lk==lighting::Bloom?5:1);++g)for(int v=0;v<=lighting::max_step[lk];++v){
+            for(int g=0;g<(lk==lighting::Bloom?lighting::grade_variant_count:1);++g)for(int v=0;v<=lighting::max_step[lk];++v){
                 if(v==lighting::neutral && g==0)continue;
                 auto bytes=lighting::build(d.code,d.code_size,h,v,g);
                 if(!bytes)continue;
@@ -458,7 +464,7 @@ static void on_pipeline(device *dev,pipeline_layout layout,uint32_t count,const 
 }
 static void on_destroy_pipeline(device *dev,pipeline p) {
     if(internal) return;
-    pipeline light_test{};std::array<pipeline,lighting::step_count*5> lights{};std::array<pipeline,28> soft{}, aggressive{};std::array<pipeline,10> sharp{};
+    pipeline light_test{};std::array<pipeline,lighting::step_count*lighting::grade_variant_count> lights{};std::array<pipeline,28> soft{}, aggressive{};std::array<pipeline,10> sharp{};
     {std::lock_guard<std::mutex> g(guard);
     ca_pipelines.erase(p.handle);
     auto sh=sharpen_clones.find(p.handle);if(sh!=sharpen_clones.end()){sharp=sh->second.variants;sharpen_clones.erase(sh);}
@@ -500,7 +506,7 @@ static void on_bind(command_list *cl,pipeline_stage stages,pipeline p) {
         light_seen[s.kind].fetch_add(1,std::memory_order_relaxed);
         light_state[s.kind].store(light.handle?2:(!test&&v==lighting::neutral&&gidx==0?1:0),std::memory_order_relaxed);
         if(ps||cs){auto &rec=light_recorded[cl];light_record item{p,light,stages,v,gidx,test};if(ps)rec.ps=item;if(cs)rec.cs=item;}
-        uint64_t key=s.hash^(uint64_t(gidx*lighting::step_count+v+1+(test?64:0))<<56);
+        uint64_t key=s.hash^(uint64_t(gidx*lighting::step_count+v+1+(test?lighting::grade_variant_count*lighting::step_count:0))<<56);
         if(logfile&&light_logged.insert(key).second){fprintf(logfile,"Lighting bind %016llx value=%d grade=%d test=%d replacement=%d\n",(unsigned long long)s.hash,lighting::steps[v],gidx,test?1:0,light.handle!=0);fflush(logfile);}
     }}
     if(is_light){if(light.handle){internal=true;cl->bind_pipeline(stages,light);internal=false;}return;}
@@ -616,7 +622,7 @@ static void binding(command_list *cl,pipeline_layout l,uint32_t param,const char
 static void on_constants(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,uint32_t first,uint32_t count,const void*) { binding(cl,l,param,"constants",first,count); }
 static void on_descriptors(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,const descriptor_table_update &u) { binding(cl,l,param,"push_descriptors",u.binding,u.count); }
 static void on_tables(command_list *cl,shader_stage,pipeline_layout l,uint32_t first,uint32_t count,const descriptor_table*,uint32_t,const uint32_t*) { binding(cl,l,first,"tables",first,count); }
-extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.13 CA probe experiment";
+extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.14 Rockport experiment";
 extern "C" __declspec(dllexport) const char *DESCRIPTION="Native CAS bypass and experimental Vector Motion Blur";
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime) {
     if(!reshade::register_addon(addon,runtime)) return false;

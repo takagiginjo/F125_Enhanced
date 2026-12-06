@@ -15,10 +15,14 @@ inline constexpr int max_step[Count]={11,9,9,9,9,8,8};
 inline constexpr int neutral=3;
 inline std::array<std::atomic<int>,Count> values{};
 inline std::atomic<int> grade{0};
+inline std::atomic<int> rockport{4}; // 25% increments, 0..200%
+inline constexpr int grade_variant_count=13;
+inline int clamp_rockport(int v){return v<0?0:v>8?8:v;}
+inline int grade_variant(){int g=grade.load();if(g!=5)return g;int r=clamp_rockport(rockport.load());return r?4+r:0;}
 inline std::atomic<bool> bloom_test{false};
 // Grade presets are intentionally mild display-space RGB balance, not a new HDR transfer function.
-inline constexpr const char *grade_names="Native Default\0Natural Broadcast\0Cinematic Golden Hour\0Cinematic Night\0Realistic Rain\0";
-inline constexpr int presets[5][Count]={{3,3,3,3,3,3,3},{3,3,3,2,2,4,3},{8,5,2,6,4,5,5},{9,6,3,7,5,5,4},{5,5,3,4,2,5,6}};
+inline constexpr const char *grade_names="Native Default\0Natural Broadcast\0Cinematic Golden Hour\0Cinematic Night\0Realistic Rain\0Rockport Atmosphere\0";
+inline constexpr int presets[6][Count]={{3,3,3,3,3,3,3},{3,3,3,2,2,4,3},{8,5,2,6,4,5,5},{9,6,3,7,5,5,4},{5,5,3,4,2,5,6},{4,5,2,4,3,4,4}};
 inline int kind(uint64_t h){
  switch(h){
  case 0x319c7cc35bf3f9f7ull:return Bloom;
@@ -32,14 +36,16 @@ inline int kind(uint64_t h){
  }
 }
 inline int nearest(int v,int k){int i=0;for(int j=1;j<=max_step[k];++j)if(std::abs(v-steps[j])<std::abs(v-steps[i]))i=j;return i;}
-inline int clamp_grade(int v){return v>=0 && v<=4?v:0;}
+inline int clamp_grade(int v){return v>=0 && v<=5?v:0;}
 inline void load(){
  for(int i=0;i<Count;++i){int x=nearest(GetPrivateProfileIntA("Lighting",keys[i],100,".\\F125Enhanced.ini"),i);values[i].store((i==Radius||i==Threshold)&&x==0?1:x);}
  grade.store(clamp_grade(GetPrivateProfileIntA("Lighting","Grade",0,".\\F125Enhanced.ini")));
+ int rp=GetPrivateProfileIntA("Lighting","RockportStrength",100,".\\F125Enhanced.ini");rockport.store(clamp_rockport(((rp<0?0:rp>200?200:rp)+12)/25));
 }
 inline void save(){
  char buf[16];for(int i=0;i<Count;++i){snprintf(buf,sizeof(buf),"%d",steps[values[i].load()]);WritePrivateProfileStringA("Lighting",keys[i],buf,".\\F125Enhanced.ini");}
  snprintf(buf,sizeof(buf),"%d",grade.load());WritePrivateProfileStringA("Lighting","Grade",buf,".\\F125Enhanced.ini");
+ snprintf(buf,sizeof(buf),"%d",rockport.load()*25);WritePrivateProfileStringA("Lighting","RockportStrength",buf,".\\F125Enhanced.ini");
 }
 inline void apply_preset(int g){g=clamp_grade(g);for(int i=0;i<Count;++i)values[i].store(presets[g][i]);grade.store(g);save();}
 inline std::string fp(float x){ // exact LLVM float hex syntax, avoiding rounded decimal constants
@@ -51,7 +57,7 @@ inline bool scale_def(std::string &ir,const std::string &id,const std::string &e
  return native_shutter::replace_once(ir,anchor,"  "+raw+" = "+expr+"\n  %"+id+" = "+(add?"fadd":"fmul")+" fast float "+raw+", "+fp(f));
 }
 inline bool patch(std::string &ir,uint64_t h,int v,int g,bool test=false){
- int k=kind(h);if(k<0||v<0||v>max_step[k])return false;
+ int k=kind(h);if(k<0||v<0||v>max_step[k]||g<0||g>=grade_variant_count)return false;
  float f=test?8.0f:steps[v]/100.0f;
  if((k==Radius||k==Threshold)&&v==0)return false;
  if(v!=neutral){
@@ -77,12 +83,15 @@ inline bool patch(std::string &ir,uint64_t h,int v,int g,bool test=false){
  // Saturation is a small luma mix, followed by mild per-channel balance.
  constexpr float rgb[5][3]={{1,1,1},{1,1,1},{1.055f,1.015f,.94f},{.985f,1,1.035f},{.95f,1,1.045f}};
  constexpr float sat[5]={1,.97f,1.04f,.96f,.88f};
+ float balance[3]={1,1,1}, saturation=1.f;
+ if(g<5){for(int i=0;i<3;++i)balance[i]=rgb[g][i];saturation=sat[g];}
+ else {const float a=float(g-4)*.25f;balance[0]=1.f+.10f*a;balance[1]=1.f+.035f*a;balance[2]=1.f-.20f*a;saturation=1.f-.18f*a;}
  const std::string first="  call void @dx.op.storeOutput.f32(i32 5, i32 0, i32 0, i8 0, float %287)";
  auto at=ir.find(first);if(at==std::string::npos)return false;
  std::string code;
  for(int i=0;i<3;++i)code+="  %f125_l"+std::to_string(i)+" = fmul fast float %"+std::to_string(287+i)+", "+fp(i==0?.2126f:i==1?.7152f:.0722f)+"\n";
  code+="  %f125_l01 = fadd fast float %f125_l0, %f125_l1\n  %f125_luma = fadd fast float %f125_l01, %f125_l2\n";
- for(int i=0;i<3;++i){std::string n=std::to_string(i);code+="  %f125_delta"+n+" = fsub fast float %"+std::to_string(287+i)+", %f125_luma\n  %f125_sat"+n+" = fmul fast float %f125_delta"+n+", "+fp(sat[g])+"\n  %f125_mix"+n+" = fadd fast float %f125_sat"+n+", %f125_luma\n  %f125_rgb"+n+" = fmul fast float %f125_mix"+n+", "+fp(rgb[g][i])+"\n";}
+ for(int i=0;i<3;++i){std::string n=std::to_string(i);code+="  %f125_delta"+n+" = fsub fast float %"+std::to_string(287+i)+", %f125_luma\n  %f125_sat"+n+" = fmul fast float %f125_delta"+n+", "+fp(saturation)+"\n  %f125_mix"+n+" = fadd fast float %f125_sat"+n+", %f125_luma\n  %f125_rgb"+n+" = fmul fast float %f125_mix"+n+", "+fp(balance[i])+"\n";}
  ir.insert(at,code);
  for(int i=0;i<3;++i)if(!native_shutter::replace_once(ir,"i8 "+std::to_string(i)+", float %"+std::to_string(287+i)+")","i8 "+std::to_string(i)+", float %f125_rgb"+std::to_string(i)+")"))return false;
  }
