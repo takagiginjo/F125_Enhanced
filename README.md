@@ -18,3 +18,6 @@ Supersedes the multiplier experiment. ChromaticAberration=0 disables, 50–200 s
 
 ## v0.4.17 — CA sampling branch
 Log confirms all seven clones and replacement binds. For nonzero custom CA only, force casActive comparison to the native RGB sampling path; exact anchors verified in all three captured disassemblies. Off and Native retain the original CAS selection. This also bypasses the final CAS-active textureLoad path for custom CA; possible change in final resampling sharpness. Runtime test required.
+
+## v0.4.18 — softer radial CA
+Custom coefficient reduced fivefold to 0.002 at 100% (0.004 at 200%). Centered UV displacement now weighted by twice the squared radius, producing cubic radial falloff and near-zero displacement in the center. Existing CAS branch selection, RGB sampling, 0% and Native fallbacks preserved. No independent radius slider yet; avoids multiplying existing pipeline variants before validating the new falloff. In-game validation required.
