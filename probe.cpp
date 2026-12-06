@@ -80,6 +80,35 @@ static std::unordered_map<uint64_t,uint64_t> mb_pipelines;
 static std::unordered_map<command_list*,uint64_t> mb_bound;
 static std::unordered_set<uint64_t> mb_layouts;
 static unsigned binding_lines=0;
+// Read-only shader inventory; enabled at startup for this investigation.
+static bool ca_probe=true;
+struct ca_info { uint64_t ps=0,cs=0; };
+static std::unordered_map<uint64_t,ca_info> ca_pipelines;
+static std::unordered_map<command_list*,ca_info> ca_bound;
+static std::unordered_set<uint64_t> ca_dumped,ca_used;
+static size_t ca_bytes=0;
+static constexpr size_t ca_limit=256ull*1024*1024;
+static void ca_capture(pipeline p,pipeline_layout layout,uint64_t h,const shader_desc &d,bool compute){
+    if(!ca_probe)return;
+    std::lock_guard<std::mutex> lock(guard);
+    auto &info=ca_pipelines[p.handle];if(compute)info.cs=h;else info.ps=h;
+    if(ca_dumped.count(h)||d.code_size>ca_limit-ca_bytes)return;
+    char path[160];snprintf(path,sizeof(path),"F125CAProbe\\%s_%016llx.cso",compute?"cs":"ps",(unsigned long long)h);
+    FILE *out=nullptr;if(fopen_s(&out,path,"wb")!=0||!out)return;
+    size_t n=fwrite(d.code,1,d.code_size,out);fclose(out);
+    if(n!=d.code_size){DeleteFileA(path);return;}
+    ca_dumped.insert(h);ca_bytes+=n;
+    if(logfile)fprintf(logfile,"CA shader stage=%s hash=%016llx layout=%016llx bytes=%zu\n",compute?"cs":"ps",(unsigned long long)h,(unsigned long long)layout.handle,n);
+}
+static void ca_use(command_list *cl,bool compute,const char *kind,uint32_t x,uint32_t y,uint32_t z){
+    if(!ca_probe||!cl||cl->get_device()->get_api()!=device_api::d3d12)return;
+    std::lock_guard<std::mutex> lock(guard);
+    auto it=ca_bound.find(cl);if(it==ca_bound.end())return;
+    uint64_t h=compute?it->second.cs:it->second.ps;
+    if(h&&ca_used.insert(h).second&&logfile){
+        fprintf(logfile,"CA active stage=%s hash=%016llx command=%s dimensions=%u,%u,%u\n",compute?"cs":"ps",(unsigned long long)h,kind,x,y,z);fflush(logfile);
+    }
+}
 static constexpr int steps[]={0,25,50,75,100,150,200};
 struct blob { const void *data; size_t size; };
 static const blob sharpen_variants[2][10]={{{sharp_resize_10,sizeof(sharp_resize_10)},{sharp_resize_20,sizeof(sharp_resize_20)},{sharp_resize_30,sizeof(sharp_resize_30)},{sharp_resize_40,sizeof(sharp_resize_40)},{sharp_resize_50,sizeof(sharp_resize_50)},{sharp_resize_60,sizeof(sharp_resize_60)},{sharp_resize_70,sizeof(sharp_resize_70)},{sharp_resize_80,sizeof(sharp_resize_80)},{sharp_resize_90,sizeof(sharp_resize_90)},{sharp_resize_100,sizeof(sharp_resize_100)}},{{sharp_copy_10,sizeof(sharp_copy_10)},{sharp_copy_20,sizeof(sharp_copy_20)},{sharp_copy_30,sizeof(sharp_copy_30)},{sharp_copy_40,sizeof(sharp_copy_40)},{sharp_copy_50,sizeof(sharp_copy_50)},{sharp_copy_60,sizeof(sharp_copy_60)},{sharp_copy_70,sizeof(sharp_copy_70)},{sharp_copy_80,sizeof(sharp_copy_80)},{sharp_copy_90,sizeof(sharp_copy_90)},{sharp_copy_100,sizeof(sharp_copy_100)}}};
@@ -269,6 +298,7 @@ static void on_pipeline(device *dev,pipeline_layout layout,uint32_t count,const 
         const auto &d=*static_cast<const shader_desc*>(subs[i].data);
         if(!d.code || !d.code_size) continue;
         auto h=hash(d.code,d.code_size);
+        ca_capture(p,layout,h,d,subs[i].type==pipeline_subobject_type::compute_shader);
         int sk=-1;
         if(subs[i].type==pipeline_subobject_type::compute_shader){
             if(h==0xb93bd84c1d322569ull||h==0xcb91b47c928b2113ull||h==hash(cas_resize,sizeof(cas_resize)))sk=0;
@@ -430,6 +460,7 @@ static void on_destroy_pipeline(device *dev,pipeline p) {
     if(internal) return;
     pipeline light_test{};std::array<pipeline,lighting::step_count*5> lights{};std::array<pipeline,28> soft{}, aggressive{};std::array<pipeline,10> sharp{};
     {std::lock_guard<std::mutex> g(guard);
+    ca_pipelines.erase(p.handle);
     auto sh=sharpen_clones.find(p.handle);if(sh!=sharpen_clones.end()){sharp=sh->second.variants;sharpen_clones.erase(sh);}
     auto l=light_clones.find(p.handle);if(l!=light_clones.end()){lights=l->second.variants;light_test=l->second.test;light_clones.erase(l);}
     auto s=soft_clones.find(p.handle);if(s!=soft_clones.end()){soft=s->second;soft_clones.erase(s);}
@@ -442,6 +473,7 @@ static void on_destroy_pipeline(device *dev,pipeline p) {
 }
 static void on_bind(command_list *cl,pipeline_stage stages,pipeline p) {
     if(internal || cl->get_device()->get_api()!=device_api::d3d12)return;
+    if(ca_probe){std::lock_guard<std::mutex> g(guard);auto it=ca_pipelines.find(p.handle);auto &b=ca_bound[cl];auto mask=static_cast<uint32_t>(stages);if(mask&static_cast<uint32_t>(pipeline_stage::pixel_shader))b.ps=it==ca_pipelines.end()?0:it->second.ps;if(mask&static_cast<uint32_t>(pipeline_stage::compute_shader))b.cs=it==ca_pipelines.end()?0:it->second.cs;}
     pipeline sharp{};bool is_sharp=false;
     {std::lock_guard<std::mutex> g(guard);auto it=sharpen_clones.find(p.handle);
     if(it!=sharpen_clones.end()){
@@ -548,15 +580,15 @@ static void light_call(command_list *cl,bool compute){
     }
     if(rebind){internal=true;cl->bind_pipeline(stages,target);internal=false;}
 }
-static bool light_draw(command_list *cl,uint32_t,uint32_t,uint32_t,uint32_t){light_call(cl,false);return false;}
-static bool light_indexed(command_list *cl,uint32_t,uint32_t,uint32_t,int32_t,uint32_t){light_call(cl,false);return false;}
-static bool light_dispatch(command_list *cl,uint32_t,uint32_t,uint32_t){light_call(cl,true);return false;}
+static bool light_draw(command_list *cl,uint32_t vertices,uint32_t instances,uint32_t,uint32_t){if(!internal)ca_use(cl,false,"draw",vertices,instances,0);light_call(cl,false);return false;}
+static bool light_indexed(command_list *cl,uint32_t indices,uint32_t instances,uint32_t,int32_t,uint32_t){if(!internal)ca_use(cl,false,"indexed",indices,instances,0);light_call(cl,false);return false;}
+static bool light_dispatch(command_list *cl,uint32_t x,uint32_t y,uint32_t z){if(!internal)ca_use(cl,true,"dispatch",x,y,z);light_call(cl,true);return false;}
 static bool light_indirect(command_list *cl,indirect_command t,resource,uint64_t,uint32_t,uint32_t){
-    if(t==indirect_command::dispatch)light_call(cl,true);
-    else if(t==indirect_command::draw||t==indirect_command::draw_indexed)light_call(cl,false);
+    if(t==indirect_command::dispatch){if(!internal)ca_use(cl,true,"indirect",0,0,0);light_call(cl,true);}
+    else if(t==indirect_command::draw||t==indirect_command::draw_indexed){if(!internal)ca_use(cl,false,"indirect",0,0,0);light_call(cl,false);}
     return false;
 }
-static void on_reset(command_list *cl) { fps_limiter::reset(cl); std::lock_guard<std::mutex> g(guard); mb_bound.erase(cl);light_recorded.erase(cl); }
+static void on_reset(command_list *cl) { fps_limiter::reset(cl); std::lock_guard<std::mutex> g(guard); mb_bound.erase(cl);light_recorded.erase(cl);ca_bound.erase(cl); }
 static void on_layout(device *dev,uint32_t n,const pipeline_layout_param *p,pipeline_layout layout) {
     if(dev->get_api()!=device_api::d3d12) return;
     std::lock_guard<std::mutex> g(guard); if(!logfile) return;
@@ -584,11 +616,14 @@ static void binding(command_list *cl,pipeline_layout l,uint32_t param,const char
 static void on_constants(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,uint32_t first,uint32_t count,const void*) { binding(cl,l,param,"constants",first,count); }
 static void on_descriptors(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,const descriptor_table_update &u) { binding(cl,l,param,"push_descriptors",u.binding,u.count); }
 static void on_tables(command_list *cl,shader_stage,pipeline_layout l,uint32_t first,uint32_t count,const descriptor_table*,uint32_t,const uint32_t*) { binding(cl,l,first,"tables",first,count); }
-extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.13 experimental";
+extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.13 CA probe experiment";
 extern "C" __declspec(dllexport) const char *DESCRIPTION="Native CAS bypass and experimental Vector Motion Blur";
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime) {
     if(!reshade::register_addon(addon,runtime)) return false;
     fopen_s(&logfile,"F125Enhanced.log","w");
+    ca_probe=GetPrivateProfileIntA("Diagnostics","ChromaticProbe",1,".\\F125Enhanced.ini")!=0;
+    if(ca_probe)CreateDirectoryA("F125CAProbe",nullptr);
+    if(logfile)fprintf(logfile,"CA probe enabled=%d max_bytes=%zu\n",ca_probe?1:0,ca_limit);
     const bool dxc_ready=native_shutter::init(addon);
     if(logfile){fprintf(logfile,"Native shutter DXC runtime: %s\n",dxc_ready?"loaded":"unavailable; original fallback");fflush(logfile);}
     poll_controls();
@@ -635,7 +670,7 @@ extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon,HMODULE runtime)
     reshade::unregister_event<reshade::addon_event::destroy_pipeline>(on_destroy_pipeline);
     reshade::unregister_event<reshade::addon_event::init_pipeline>(on_pipeline);
     reshade::unregister_event<reshade::addon_event::create_pipeline>(on_create);
-    { std::lock_guard<std::mutex> g(guard); if(logfile) fclose(logfile); logfile=nullptr; mb_pipelines.clear(); mb_bound.clear(); mb_layouts.clear(); binding_lines=0; }
+    { std::lock_guard<std::mutex> g(guard); if(logfile) fclose(logfile); logfile=nullptr; mb_pipelines.clear(); mb_bound.clear(); mb_layouts.clear(); ca_pipelines.clear();ca_bound.clear();ca_dumped.clear();ca_used.clear();ca_bytes=0; binding_lines=0; }
     native_shutter::shutdown();
     reshade::unregister_addon(addon,runtime);
 }
