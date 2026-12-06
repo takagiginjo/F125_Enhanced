@@ -15,3 +15,6 @@ Lighting / Chromatic aberration (native scale), 0, 50, 75, 100, 125, 150, 200%. 
 
 ## v0.4.16 — forced CA
 Supersedes the multiplier experiment. ChromaticAberration=0 disables, 50–200 selects absolute coefficient 0.005–0.02, -1 selects native. The slider's last step is Native. Custom radial displacement uses centered input UV instead of native distortion delta so identity lens distortion does not zero the effect. Native RGB sampling and lens transform preserved. The engine CAS-active bypass is not changed. In-game verification required. Existing INI 100 now means custom 100, not native; fresh default 0.
+
+## v0.4.17 — CA sampling branch
+Log confirms all seven clones and replacement binds. For nonzero custom CA only, force casActive comparison to the native RGB sampling path; exact anchors verified in all three captured disassemblies. Off and Native retain the original CAS selection. This also bypasses the final CAS-active textureLoad path for custom CA; possible change in final resampling sharpness. Runtime test required.

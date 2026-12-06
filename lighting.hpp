@@ -95,6 +95,10 @@ inline bool patch(std::string &ir,uint64_t h,int v,int g,bool test=false){
  const std::string expr="extractvalue %dx.types.CBufRet.f32 %"+cb+", 0";
  if(!native_shutter::replace_once(ir,"  %"+id+" = "+expr,"  %"+id+" = fadd float 0.000000e+00, "+fp(.01f*f)))return false;
  if(v!=0){
+ // casActive (register 34.x) selects the single textureLoad path.
+ // Preserve numeric SSA numbering and CFG predecessors; force its comparison true.
+ const std::string casid=a?"47":"45", casval=a?"46":"44";
+ if(!native_shutter::replace_once(ir,"  %"+casid+" = icmp eq i32 %"+casval+", 0","  %"+casid+" = icmp eq i32 0, 0"))return false;
  const std::string dx=a?"66":"64",dy=a?"67":"65",ux=a?"11":"9",uy=a?"12":"10",wx=a?"43":"41",wy=a?"44":"42";
  if(!native_shutter::replace_once(ir,"  %"+dx+" = fsub fast float %"+wx+", %"+ux,"  %"+dx+" = fadd fast float %"+ux+", -5.000000e-01"))return false;
  if(!native_shutter::replace_once(ir,"  %"+dy+" = fsub fast float %"+wy+", %"+uy,"  %"+dy+" = fadd fast float %"+uy+", -5.000000e-01"))return false;
