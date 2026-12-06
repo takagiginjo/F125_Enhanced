@@ -7,12 +7,14 @@
 #include "native_shutter.hpp"
 namespace lighting {
 enum Control { Bloom, Radius, Threshold, Streaks, Flare, AO, Fog, CA, Count };
-inline constexpr const char *names[]={"Bloom intensity","Bloom radius (sigma)","Bloom threshold","Light streaks","Lens flare intensity","Ambient occlusion intensity","Volumetric fog scale","Chromatic aberration (native scale)"};
+inline constexpr const char *names[]={"Bloom intensity","Bloom radius (sigma)","Bloom threshold","Light streaks","Lens flare intensity","Ambient occlusion intensity","Volumetric fog scale","Chromatic aberration (custom)"};
 inline constexpr const char *keys[]={"Bloom","Radius","Threshold","Streaks","Flare","AO","Fog","ChromaticAberration"};
 inline constexpr int steps[]={0,50,75,100,125,150,200,250,300,400,600,800};
 inline constexpr int step_count=12;
-inline constexpr int max_step[Count]={11,9,9,9,9,8,8,6};
+inline constexpr int max_step[Count]={11,9,9,9,9,8,8,7};
 inline constexpr int neutral=3;
+inline bool is_native(int k,int v){return v==(k==CA?7:neutral);}
+inline int display_value(int k,int v){return k==CA&&v==7?-1:steps[v];}
 inline std::array<std::atomic<int>,Count> values{};
 inline std::atomic<int> grade{0};
 inline std::atomic<int> rockport{4}; // 25% increments, 0..200%
@@ -39,12 +41,12 @@ inline int kind(uint64_t h){
 inline int nearest(int v,int k){int i=0;for(int j=1;j<=max_step[k];++j)if(std::abs(v-steps[j])<std::abs(v-steps[i]))i=j;return i;}
 inline int clamp_grade(int v){return v>=0 && v<=5?v:0;}
 inline void load(){
- for(int i=0;i<Count;++i){int x=nearest(GetPrivateProfileIntA("Lighting",keys[i],100,".\\F125Enhanced.ini"),i);values[i].store((i==Radius||i==Threshold)&&x==0?1:x);}
+ for(int i=0;i<Count;++i){int raw=static_cast<int>(GetPrivateProfileIntA("Lighting",keys[i],i==CA?0:100,".\\F125Enhanced.ini"));int x=i==CA&&raw<0?7:nearest(raw,i);if(i==CA&&raw>=0&&x==7)x=6;values[i].store((i==Radius||i==Threshold)&&x==0?1:x);}
  grade.store(clamp_grade(GetPrivateProfileIntA("Lighting","Grade",0,".\\F125Enhanced.ini")));
  int rp=GetPrivateProfileIntA("Lighting","RockportStrength",100,".\\F125Enhanced.ini");rockport.store(clamp_rockport(((rp<0?0:rp>200?200:rp)+12)/25));
 }
 inline void save(){
- char buf[16];for(int i=0;i<Count;++i){snprintf(buf,sizeof(buf),"%d",steps[values[i].load()]);WritePrivateProfileStringA("Lighting",keys[i],buf,".\\F125Enhanced.ini");}
+ char buf[16];for(int i=0;i<Count;++i){snprintf(buf,sizeof(buf),"%d",display_value(i,values[i].load()));WritePrivateProfileStringA("Lighting",keys[i],buf,".\\F125Enhanced.ini");}
  snprintf(buf,sizeof(buf),"%d",grade.load());WritePrivateProfileStringA("Lighting","Grade",buf,".\\F125Enhanced.ini");
  snprintf(buf,sizeof(buf),"%d",rockport.load()*25);WritePrivateProfileStringA("Lighting","RockportStrength",buf,".\\F125Enhanced.ini");
 }
@@ -61,7 +63,7 @@ inline bool patch(std::string &ir,uint64_t h,int v,int g,bool test=false){
  int k=kind(h);if(k<0||v<0||v>max_step[k]||g<0||g>=grade_variant_count)return false;
  float f=test?8.0f:steps[v]/100.0f;
  if((k==Radius||k==Threshold)&&v==0)return false;
- if(v!=neutral){
+ if(!is_native(k,v)){
  switch(k){
  case Bloom:if(!scale_def(ir,"108","extractvalue %dx.types.CBufRet.f32 %107, 1",f))return false;break;
  case Radius:
@@ -87,7 +89,16 @@ inline bool patch(std::string &ir,uint64_t h,int v,int g,bool test=false){
  if(ir.find("fcmp fast une float %"+id+", 0.000000e+00")==std::string::npos)return false;
  if(ir.find("fmul fast float %"+id+", %"+(a?"66":"64"))==std::string::npos ||
     ir.find("fmul fast float %"+id+", %"+(a?"67":"65"))==std::string::npos)return false;
- if(!scale_def(ir,id,"extractvalue %dx.types.CBufRet.f32 %"+cb+", 0",f))return false;
+ // Absolute coefficient, not a multiplier of the engine's value.
+ // Native displacement is distortedUV-originalUV, which vanishes with identity lens distortion.
+ // Custom uses centered screen UV, keeping the native three-channel sampling and lens transform.
+ const std::string expr="extractvalue %dx.types.CBufRet.f32 %"+cb+", 0";
+ if(!native_shutter::replace_once(ir,"  %"+id+" = "+expr,"  %"+id+" = fadd float 0.000000e+00, "+fp(.01f*f)))return false;
+ if(v!=0){
+ const std::string dx=a?"66":"64",dy=a?"67":"65",ux=a?"11":"9",uy=a?"12":"10",wx=a?"43":"41",wy=a?"44":"42";
+ if(!native_shutter::replace_once(ir,"  %"+dx+" = fsub fast float %"+wx+", %"+ux,"  %"+dx+" = fadd fast float %"+ux+", -5.000000e-01"))return false;
+ if(!native_shutter::replace_once(ir,"  %"+dy+" = fsub fast float %"+wy+", %"+uy,"  %"+dy+" = fadd fast float %"+uy+", -5.000000e-01"))return false;
+ }
  break;
  }
  case Fog:if(!scale_def(ir,"50","extractvalue %dx.types.CBufRet.f32 %49, 0",f))return false;break;
@@ -110,7 +121,7 @@ inline bool patch(std::string &ir,uint64_t h,int v,int g,bool test=false){
  ir.insert(at,code);
  for(int i=0;i<3;++i)if(!native_shutter::replace_once(ir,"i8 "+std::to_string(i)+", float %"+std::to_string(287+i)+")","i8 "+std::to_string(i)+", float %f125_rgb"+std::to_string(i)+")"))return false;
  }
- return v!=neutral || (k==Bloom && g);
+ return !is_native(k,v) || (k==Bloom && g);
 }
 inline ComPtr<IDxcBlob> build(const void *code,size_t size,uint64_t h,int v,int g,bool test=false){
  return native_shutter::build_ir(code,size,[=](std::string &ir){return patch(ir,h,v,g,test);});

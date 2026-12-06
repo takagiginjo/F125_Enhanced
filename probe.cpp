@@ -153,7 +153,7 @@ static void log_lighting_ui(const char *reason){
     if(!logfile)return;
     fprintf(logfile,"Lighting UI %s grade=%d test=%d",reason,lighting::grade.load(),lighting::bloom_test.load()?1:0);
     fprintf(logfile," edge=%d rockport=%d variant=%d",bloom_edge_test.load(),lighting::rockport.load()*25,lighting::grade_variant());
-    for(int i=0;i<lighting::Count;++i)fprintf(logfile," %s=%d",lighting::keys[i],lighting::steps[lighting::values[i].load()]);
+    for(int i=0;i<lighting::Count;++i)fprintf(logfile," %s=%d",lighting::keys[i],lighting::display_value(i,lighting::values[i].load()));
     fprintf(logfile,"\n");fflush(logfile);
 }
 static void save_bloom_edge(int edge){
@@ -245,7 +245,7 @@ static void overlay(effect_runtime *) {
         if(ImGui::SliderInt("##lighting_value",&v,(i==lighting::Radius||i==lighting::Threshold)?1:0,lighting::max_step[i],"",ImGuiSliderFlags_NoRoundToFormat)){
             lighting::values[i].store(v);lighting::save();log_lighting_ui(lighting::keys[i]);
         }
-        ImGui::SameLine();ImGui::Text("%d%%",lighting::steps[v]);ImGui::PopID();
+        ImGui::SameLine();if(i==lighting::CA&&v==7)ImGui::TextUnformatted("Native");else ImGui::Text("%d%%",lighting::steps[v]);ImGui::PopID();
     }
     int edge=bloom_edge_test.load();
     if(ImGui::Combo("Bloom fence experiment",&edge,"Off\0Native radius/threshold\0Wider, softer bloom\0")){
@@ -262,7 +262,7 @@ static void overlay(effect_runtime *) {
             ImGui::Text("%s: %s | binds %u | calls %u / modified %u",lighting::names[i],!seen?"not seen":state==2?"replacement bound":state==1?"native/default":"replacement unavailable",seen,light_calls[i].load(),light_modified_calls[i].load());
         }
     }
-    if(ImGui::Button("Reset lighting to native")){lighting::values[lighting::CA].store(lighting::neutral);save_bloom_edge(0);lighting::bloom_test.store(false);lighting::apply_preset(0);log_lighting_ui("reset");}
+    if(ImGui::Button("Reset lighting to native")){lighting::values[lighting::CA].store(7);save_bloom_edge(0);lighting::bloom_test.store(false);lighting::apply_preset(0);log_lighting_ui("reset");}
     fps_limiter::overlay();
 }
 static uint64_t hash(const void *p,size_t n) {
@@ -331,7 +331,7 @@ static void on_pipeline(device *dev,pipeline_layout layout,uint32_t count,const 
             std::vector<pipeline_subobject> copy(subs,subs+count);
             internal=true;
             for(int g=0;g<(lk==lighting::Bloom?lighting::grade_variant_count:1);++g)for(int v=0;v<=lighting::max_step[lk];++v){
-                if(v==lighting::neutral && g==0)continue;
+                if(lighting::is_native(lk,v) && g==0)continue;
                 auto bytes=lighting::build(d.code,d.code_size,h,v,g);
                 if(!bytes)continue;
                 shader_desc shader=d;shader.code=bytes->GetBufferPointer();shader.code_size=bytes->GetBufferSize();shader.entry_point=nullptr;copy[i].data=&shader;
@@ -504,10 +504,10 @@ static void on_bind(command_list *cl,pipeline_stage stages,pipeline p) {
         is_light=true;auto &s=it->second;int v,gidx;bool test;
         light=select_light(s,v,gidx,test);
         light_seen[s.kind].fetch_add(1,std::memory_order_relaxed);
-        light_state[s.kind].store(light.handle?2:(!test&&v==lighting::neutral&&gidx==0?1:0),std::memory_order_relaxed);
+        light_state[s.kind].store(light.handle?2:(!test&&lighting::is_native(s.kind,v)&&gidx==0?1:0),std::memory_order_relaxed);
         if(ps||cs){auto &rec=light_recorded[cl];light_record item{p,light,stages,v,gidx,test};if(ps)rec.ps=item;if(cs)rec.cs=item;}
         uint64_t key=s.hash^(uint64_t(gidx*lighting::step_count+v+1+(test?lighting::grade_variant_count*lighting::step_count:0))<<56);
-        if(logfile&&light_logged.insert(key).second){fprintf(logfile,"Lighting bind %016llx value=%d grade=%d test=%d replacement=%d\n",(unsigned long long)s.hash,lighting::steps[v],gidx,test?1:0,light.handle!=0);fflush(logfile);}
+        if(logfile&&light_logged.insert(key).second){fprintf(logfile,"Lighting bind %016llx value=%d grade=%d test=%d replacement=%d\n",(unsigned long long)s.hash,lighting::display_value(s.kind,v),gidx,test?1:0,light.handle!=0);fflush(logfile);}
     }}
     if(is_light){if(light.handle){internal=true;cl->bind_pipeline(stages,light);internal=false;}return;}
     if(!(static_cast<uint32_t>(stages)&static_cast<uint32_t>(pipeline_stage::pixel_shader)))return;
@@ -575,13 +575,13 @@ static void light_call(command_list *cl,bool compute){
         if(r.v!=v||r.g!=g||r.test!=test||r.bound.handle!=chosen.handle){
             target=chosen.handle?chosen:r.original;stages=r.stages;rebind=true;
             r.bound=chosen;r.v=v;r.g=g;r.test=test;
-            if(logfile){fprintf(logfile,"Lighting reselect %016llx value=%d grade=%d test=%d replacement=%d\n",(unsigned long long)s.hash,lighting::steps[v],g,test?1:0,chosen.handle!=0);fflush(logfile);}
+            if(logfile){fprintf(logfile,"Lighting reselect %016llx value=%d grade=%d test=%d replacement=%d\n",(unsigned long long)s.hash,lighting::display_value(s.kind,v),g,test?1:0,chosen.handle!=0);fflush(logfile);}
         }
-        light_state[s.kind].store(chosen.handle?2:(!test&&v==lighting::neutral&&g==0?1:0),std::memory_order_relaxed);
+        light_state[s.kind].store(chosen.handle?2:(!test&&lighting::is_native(s.kind,v)&&g==0?1:0),std::memory_order_relaxed);
         unsigned n=light_calls[s.kind].fetch_add(1,std::memory_order_relaxed);
         unsigned m=chosen.handle?light_modified_calls[s.kind].fetch_add(1,std::memory_order_relaxed):0;
         if(logfile&&(!n||(chosen.handle&&!m))){
-            fprintf(logfile,"Lighting command %016llx type=%s value=%d grade=%d test=%d replacement=%d\n",(unsigned long long)s.hash,compute?"dispatch":"draw",lighting::steps[v],g,test?1:0,chosen.handle!=0);fflush(logfile);
+            fprintf(logfile,"Lighting command %016llx type=%s value=%d grade=%d test=%d replacement=%d\n",(unsigned long long)s.hash,compute?"dispatch":"draw",lighting::display_value(s.kind,v),g,test?1:0,chosen.handle!=0);fflush(logfile);
         }
     }
     if(rebind){internal=true;cl->bind_pipeline(stages,target);internal=false;}
@@ -622,7 +622,7 @@ static void binding(command_list *cl,pipeline_layout l,uint32_t param,const char
 static void on_constants(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,uint32_t first,uint32_t count,const void*) { binding(cl,l,param,"constants",first,count); }
 static void on_descriptors(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,const descriptor_table_update &u) { binding(cl,l,param,"push_descriptors",u.binding,u.count); }
 static void on_tables(command_list *cl,shader_stage,pipeline_layout l,uint32_t first,uint32_t count,const descriptor_table*,uint32_t,const uint32_t*) { binding(cl,l,first,"tables",first,count); }
-extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.15 native CA experiment";
+extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.16 forced CA experiment";
 extern "C" __declspec(dllexport) const char *DESCRIPTION="Native CAS bypass and experimental Vector Motion Blur";
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime) {
     if(!reshade::register_addon(addon,runtime)) return false;
