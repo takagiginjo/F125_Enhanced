@@ -6,12 +6,12 @@
 #include <string>
 #include "native_shutter.hpp"
 namespace lighting {
-enum Control { Bloom, Radius, Threshold, Streaks, Flare, AO, Fog, Count };
-inline constexpr const char *names[]={"Bloom intensity","Bloom radius (sigma)","Bloom threshold","Light streaks","Lens flare intensity","Ambient occlusion intensity","Volumetric fog scale"};
-inline constexpr const char *keys[]={"Bloom","Radius","Threshold","Streaks","Flare","AO","Fog"};
+enum Control { Bloom, Radius, Threshold, Streaks, Flare, AO, Fog, CA, Count };
+inline constexpr const char *names[]={"Bloom intensity","Bloom radius (sigma)","Bloom threshold","Light streaks","Lens flare intensity","Ambient occlusion intensity","Volumetric fog scale","Chromatic aberration (native scale)"};
+inline constexpr const char *keys[]={"Bloom","Radius","Threshold","Streaks","Flare","AO","Fog","ChromaticAberration"};
 inline constexpr int steps[]={0,50,75,100,125,150,200,250,300,400,600,800};
 inline constexpr int step_count=12;
-inline constexpr int max_step[Count]={11,9,9,9,9,8,8};
+inline constexpr int max_step[Count]={11,9,9,9,9,8,8,6};
 inline constexpr int neutral=3;
 inline std::array<std::atomic<int>,Count> values{};
 inline std::atomic<int> grade{0};
@@ -22,7 +22,7 @@ inline int grade_variant(){int g=grade.load();if(g!=5)return g;int r=clamp_rockp
 inline std::atomic<bool> bloom_test{false};
 // Grade presets are intentionally mild display-space RGB balance, not a new HDR transfer function.
 inline constexpr const char *grade_names="Native Default\0Natural Broadcast\0Cinematic Golden Hour\0Cinematic Night\0Realistic Rain\0Rockport Atmosphere\0";
-inline constexpr int presets[6][Count]={{3,3,3,3,3,3,3},{3,3,3,2,2,4,3},{8,5,2,6,4,5,5},{9,6,3,7,5,5,4},{5,5,3,4,2,5,6},{4,5,2,4,3,4,4}};
+inline constexpr int presets[6][Count]={{3,3,3,3,3,3,3,3},{3,3,3,2,2,4,3,3},{8,5,2,6,4,5,5,3},{9,6,3,7,5,5,4,3},{5,5,3,4,2,5,6,3},{4,5,2,4,3,4,4,3}};
 inline int kind(uint64_t h){
  switch(h){
  case 0x319c7cc35bf3f9f7ull:return Bloom;
@@ -32,6 +32,7 @@ inline int kind(uint64_t h){
  case 0xc31ed5fc89e5edf3ull:return Flare;
  case 0x8dd08bb24fc0f31aull:case 0x6445d3d1bd40f993ull:return AO;
  case 0x2122ada3df3bee35ull:case 0xef39ce0f1c8ec073ull:return Fog;
+ case 0x527b8eb277113050ull:case 0xb770d200d46535ddull:case 0xc10b4b9375cdb486ull:return CA;
  default:return -1;
  }
 }
@@ -47,7 +48,7 @@ inline void save(){
  snprintf(buf,sizeof(buf),"%d",grade.load());WritePrivateProfileStringA("Lighting","Grade",buf,".\\F125Enhanced.ini");
  snprintf(buf,sizeof(buf),"%d",rockport.load()*25);WritePrivateProfileStringA("Lighting","RockportStrength",buf,".\\F125Enhanced.ini");
 }
-inline void apply_preset(int g){g=clamp_grade(g);for(int i=0;i<Count;++i)values[i].store(presets[g][i]);grade.store(g);save();}
+inline void apply_preset(int g){g=clamp_grade(g);for(int i=0;i<Count;++i)if(i!=CA)values[i].store(presets[g][i]);grade.store(g);save();}
 inline std::string fp(float x){ // exact LLVM float hex syntax, avoiding rounded decimal constants
  double d=static_cast<double>(x);unsigned long long u=0;static_assert(sizeof(u)==sizeof(d));memcpy(&u,&d,sizeof(u));char b[32];snprintf(b,sizeof(b),"0x%016llX",u);return b;
 }
@@ -75,6 +76,20 @@ inline bool patch(std::string &ir,uint64_t h,int v,int g,bool test=false){
  case AO:
  if(h==0x8dd08bb24fc0f31aull){if(!scale_def(ir,"1272","extractvalue %dx.types.CBufRet.f32 %1271, 1",f))return false;}
  else if(!scale_def(ir,"410","extractvalue %dx.types.CBufRet.f32 %409, 1",f))return false;break;
+ case CA: {
+ // Register 32 (byte 512), component x, confirmed by captured disassembly.
+ // Guard exact coefficient, zero test and both displacement multiplies.
+ const bool a=h==0x527b8eb277113050ull;
+ const std::string id=a?"63":"61", cb=a?"62":"60";
+ const std::string handle=a?"9":"7";
+ const std::string load="  %"+cb+" = call %dx.types.CBufRet.f32 @dx.op.cbufferLoadLegacy.f32(i32 59, %dx.types.Handle %"+handle+", i32 32)";
+ if(ir.find(load)==std::string::npos)return false;
+ if(ir.find("fcmp fast une float %"+id+", 0.000000e+00")==std::string::npos)return false;
+ if(ir.find("fmul fast float %"+id+", %"+(a?"66":"64"))==std::string::npos ||
+    ir.find("fmul fast float %"+id+", %"+(a?"67":"65"))==std::string::npos)return false;
+ if(!scale_def(ir,id,"extractvalue %dx.types.CBufRet.f32 %"+cb+", 0",f))return false;
+ break;
+ }
  case Fog:if(!scale_def(ir,"50","extractvalue %dx.types.CBufRet.f32 %49, 0",f))return false;break;
  }
  }

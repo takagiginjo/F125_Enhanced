@@ -262,7 +262,7 @@ static void overlay(effect_runtime *) {
             ImGui::Text("%s: %s | binds %u | calls %u / modified %u",lighting::names[i],!seen?"not seen":state==2?"replacement bound":state==1?"native/default":"replacement unavailable",seen,light_calls[i].load(),light_modified_calls[i].load());
         }
     }
-    if(ImGui::Button("Reset lighting to native")){save_bloom_edge(0);lighting::bloom_test.store(false);lighting::apply_preset(0);log_lighting_ui("reset");}
+    if(ImGui::Button("Reset lighting to native")){lighting::values[lighting::CA].store(lighting::neutral);save_bloom_edge(0);lighting::bloom_test.store(false);lighting::apply_preset(0);log_lighting_ui("reset");}
     fps_limiter::overlay();
 }
 static uint64_t hash(const void *p,size_t n) {
@@ -622,7 +622,7 @@ static void binding(command_list *cl,pipeline_layout l,uint32_t param,const char
 static void on_constants(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,uint32_t first,uint32_t count,const void*) { binding(cl,l,param,"constants",first,count); }
 static void on_descriptors(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,const descriptor_table_update &u) { binding(cl,l,param,"push_descriptors",u.binding,u.count); }
 static void on_tables(command_list *cl,shader_stage,pipeline_layout l,uint32_t first,uint32_t count,const descriptor_table*,uint32_t,const uint32_t*) { binding(cl,l,first,"tables",first,count); }
-extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.14 Rockport experiment";
+extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.15 native CA experiment";
 extern "C" __declspec(dllexport) const char *DESCRIPTION="Native CAS bypass and experimental Vector Motion Blur";
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime) {
     if(!reshade::register_addon(addon,runtime)) return false;
