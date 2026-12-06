@@ -1,0 +1,29 @@
+name: Racecraft diagnostics
+on:
+  push:
+    branches: [swofty-racecraft-diagnostics]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Swofty-Developments/SwoftyLauncher
+          ref: v1.10.109
+          path: upstream
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - run: cp diagnostics/car_live.cpp upstream/native/src/core/hooks/car_live.cpp
+      - run: bash native/build.sh
+        working-directory: upstream
+        env:
+          NINJA_JOBS: '2'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: racecraft-diagnostic-core
+          path: upstream/native/dist/swofty/addons/core/swofty_core.dll
+          if-no-files-found: error
