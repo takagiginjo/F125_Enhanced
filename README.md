@@ -27,3 +27,6 @@ Experimental car protection expands the near-depth region slightly, tolerates mo
 
 ## v0.4.20 — native-only cleanup
 Removes the optional Colour Lab effect and its UI notice. Retains v0.4.19 wheel protection unchanged, existing native grading presets and all other controls. Select Vector and Car protection (refined experimental) in the overlay; selection is persisted as [MotionBlur] Vector=1 and SoftRejection=4 in F125Enhanced.ini and restored at startup. Keep your existing INI when updating. If previously installed, delete F125ColourLab.fx from your ReShade shader directory. Native custom preset editor deferred; replay testing still required.
+
+## v0.4.22 native live colour experiment
+Three independent five-step controls (125 precompiled combinations) in Custom live mode. No extra pass, no resource layout changes. Custom uses bloom intensity saved at launch to avoid a 12x permutation multiplier; all other lighting controls remain available. Existing native grades and Rockport intensity remain independent alternative modes. Custom sliders switch live and save automatically; Rockport-inspired is an approximation, not the exact native preset. HDR and replay validation pending. Failed clones fall back to the bloom-only/native shader. Wheel protection unchanged from v0.4.20.
