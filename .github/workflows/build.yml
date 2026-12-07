@@ -31,7 +31,7 @@ jobs:
           Copy-Item F125Enhanced.ini build/Release/
       - uses: actions/upload-artifact@v4
         with:
-          name: F125Enhanced-v0.4.20-wheel-protection
+          name: F125Enhanced-v0.4.21-native-custom-grade
           path: |
             build/Release/F125Enhanced.addon64
             build/Release/F125Enhanced.ini

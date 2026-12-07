@@ -229,15 +229,33 @@ static void overlay(effect_runtime *) {
     ImGui::Separator();
     ImGui::TextUnformatted("Lighting and colour (experimental)");
     int g=lighting::grade.load();
+    if(g==6)g=0;
     if(ImGui::Combo("Apply visual preset",&g,lighting::grade_names)){lighting::apply_preset(g);log_lighting_ui("preset");}
     g=lighting::grade.load();
-    if(ImGui::Combo("Colour grade",&g,lighting::grade_names)){lighting::grade.store(g);lighting::save();log_lighting_ui("grade");}
+    if(ImGui::Combo("Colour grade",&g,lighting::colour_names)){lighting::grade.store(g);lighting::save();log_lighting_ui("grade");}
     int rp=lighting::rockport.load();
     char rp_fmt[16];snprintf(rp_fmt,sizeof(rp_fmt),"%d%%%%",rp*25);
     if(ImGui::SliderInt("Rockport atmosphere",&rp,0,8,rp_fmt)){
         lighting::rockport.store(rp);lighting::grade.store(5);lighting::save();log_lighting_ui("rockport");
     }
     if(g==5)ImGui::TextUnformatted("Rockport: warm amber balance and reduced saturation. 0% = native grade.");
+    if(ImGui::CollapsingHeader("Native custom grade editor")){
+        static auto draft=lighting::read_custom();
+        static int source=5;
+        static bool saved=false;
+        ImGui::Combo("Copy source",&source,lighting::grade_names);
+        if(ImGui::Button("Copy preset values")){draft=lighting::copy_grade(source,lighting::rockport.load());saved=false;}
+        ImGui::SameLine();
+        if(ImGui::Button("Reset custom")){draft=lighting::neutral_grade;saved=false;}
+        constexpr const char *labels[]={"Contrast","Saturation","Vibrancy","Exposure (100 = 1 EV)","Red balance","Green balance","Blue balance","Grade strength"};
+        for(int i=0;i<8;++i)if(ImGui::SliderInt(labels[i],&draft[i],lighting::custom_min[i],lighting::custom_max[i],"%d"))saved=false;
+        if(ImGui::Button("Save custom for next launch")){
+            saved=lighting::write_custom(draft);
+            if(saved){lighting::grade.store(6);lighting::save();log_lighting_ui("custom_saved");}
+        }
+        ImGui::TextUnformatted(saved?"Saved. Restart F1 to compile these values.":"Custom uses values compiled at launch. Save and restart to apply edits.");
+        if(draft!=lighting::compiled_grade)ImGui::TextUnformatted("Draft differs from active compiled custom grade.");
+    }
     for(int i=0;i<lighting::Count;++i){
         int v=lighting::values[i].load();
         ImGui::PushID(i);
@@ -622,7 +640,7 @@ static void binding(command_list *cl,pipeline_layout l,uint32_t param,const char
 static void on_constants(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,uint32_t first,uint32_t count,const void*) { binding(cl,l,param,"constants",first,count); }
 static void on_descriptors(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,const descriptor_table_update &u) { binding(cl,l,param,"push_descriptors",u.binding,u.count); }
 static void on_tables(command_list *cl,shader_stage,pipeline_layout l,uint32_t first,uint32_t count,const descriptor_table*,uint32_t,const uint32_t*) { binding(cl,l,first,"tables",first,count); }
-extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.18 soft radial CA experiment";
+extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.21 native custom grade experiment";
 extern "C" __declspec(dllexport) const char *DESCRIPTION="Native CAS bypass and experimental Vector Motion Blur";
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime) {
     if(!reshade::register_addon(addon,runtime)) return false;
@@ -632,6 +650,7 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime) {
     if(logfile)fprintf(logfile,"CA probe enabled=%d max_bytes=%zu\n",ca_probe?1:0,ca_limit);
     const bool dxc_ready=native_shutter::init(addon);
     if(logfile){fprintf(logfile,"Native shutter DXC runtime: %s\n",dxc_ready?"loaded":"unavailable; original fallback");fflush(logfile);}
+    lighting::compiled_grade=lighting::read_custom();
     poll_controls();
     reshade::register_overlay("F125 Enhanced",overlay);
     reshade::register_event<reshade::addon_event::execute_command_list>(fps_limiter::execute);
