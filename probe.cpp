@@ -199,7 +199,7 @@ static void overlay(effect_runtime *) {
     if(mode) ImGui::TextUnformatted("Samples: 32 (+center), native fallback experiment");
     else changed=ImGui::Combo("Native samples",&q,"Stock\0" "16 (+center)\0" "32 (+center)\0" "64 (+center)\0") || changed;
     int soft=soft_rejection.load();
-    if(ImGui::Combo("Sample rejection",&soft,"Stock rejection\0Moderate relaxation\0Aggressive relaxation\0Disabled (Vector experiment)\0Car protection (experimental)\0")){
+    if(ImGui::Combo("Sample rejection",&soft,"Stock rejection\0Moderate relaxation\0Aggressive relaxation\0Disabled (Vector experiment)\0Car protection (refined experimental)\0")){
         soft_rejection.store(soft);
         char s[8];snprintf(s,sizeof(s),"%d",soft);
         WritePrivateProfileStringA("MotionBlur","SoftRejection",s,".\\F125Enhanced.ini");
@@ -228,7 +228,6 @@ static void overlay(effect_runtime *) {
     }
     ImGui::Separator();
     ImGui::TextUnformatted("Lighting and colour (experimental)");
-    ImGui::TextUnformatted("Independent colour sliders: F125 Colour Lab in ReShade Home (optional effect).");
     int g=lighting::grade.load();
     if(ImGui::Combo("Apply visual preset",&g,lighting::grade_names)){lighting::apply_preset(g);log_lighting_ui("preset");}
     g=lighting::grade.load();
