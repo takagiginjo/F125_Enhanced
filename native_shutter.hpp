@@ -110,7 +110,7 @@ inline bool soften(std::string &ir,int strength=1) {
             // weight near the camera; bypass depth rejection elsewhere.
             const std::string raw="%f125_car_raw"+v, near_test="%f125_car_near"+v;
             std::string code="  "+raw+a.substr(a.find(" ="))+"\n";
-            code+="  "+near_test+" = fcmp fast ogt float %92, 0x3FA99999A0000000\n";
+            code+="  "+near_test+" = fcmp fast ogt float %92, 0x3F9EB851E0000000\n";
             code+="  %"+v+" = select i1 "+near_test+", float "+raw+", float 1.000000e+00";
             ir.replace(pos,a.size(),code);
             continue;

@@ -21,3 +21,7 @@ Log confirms all seven clones and replacement binds. For nonzero custom CA only,
 
 ## v0.4.18 — softer radial CA
 Custom coefficient reduced fivefold to 0.002 at 100% (0.004 at 200%). Centered UV displacement now weighted by twice the squared radius, producing cubic radial falloff and near-zero displacement in the center. Existing CAS branch selection, RGB sampling, 0% and Native fallbacks preserved. No independent radius slider yet; avoids multiplying existing pipeline variants before validating the new falloff. In-game validation required.
+
+## v0.4.19 — wheel protection and Colour Lab
+Experimental car protection expands the near-depth region slightly, tolerates more center motion, and rejects depth/motion discontinuities near the car, including rotating tyres. Native fallback retains stock rejection at reverse depth >0.03 (previously 0.05); distant background remains unrestricted. This is a heuristic, not a car ID mask; replay validation required.
+Optional F125ColourLab.fx: copy into reshade-shaders/Shaders, reload ReShade, enable F125 Colour Lab. Independent live contrast, saturation, vibrancy, RGB balance, warmth, tint and strength. Neutral defaults. For Rockport approximation choose native Grade=0, Contrast=1, Saturation=.82, Vibrancy=0, Red=1.10, Green=1.035, Blue=.80, Warmth=Tint=0, Strength=1. Existing native grades remain available; avoid stacking unless desired. This effect runs on the final SDR image, including HUD, and is not an HDR grading implementation. No native pipeline cross-product added.

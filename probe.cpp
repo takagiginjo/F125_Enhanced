@@ -205,7 +205,7 @@ static void overlay(effect_runtime *) {
         WritePrivateProfileStringA("MotionBlur","SoftRejection",s,".\\F125Enhanced.ini");
     }
     if(soft==3) ImGui::TextUnformatted("Vector only: custom tap weights off; native fallback depth weight off.");
-    if(soft==4) ImGui::TextUnformatted("Vector only: near stationary car heuristic; native fallback near-depth only.");
+    if(soft==4) ImGui::TextUnformatted("Vector only: near-car heuristic + moving-wheel boundary rejection; native fallback wider near-depth.");
     ImGui::TextUnformatted("Native CAS: disabled");
     int sharp=sharpening.load();
     char sharp_fmt[16];snprintf(sharp_fmt,sizeof(sharp_fmt),"%d%%%%",sharp*10);
@@ -228,6 +228,7 @@ static void overlay(effect_runtime *) {
     }
     ImGui::Separator();
     ImGui::TextUnformatted("Lighting and colour (experimental)");
+    ImGui::TextUnformatted("Independent colour sliders: F125 Colour Lab in ReShade Home (optional effect).");
     int g=lighting::grade.load();
     if(ImGui::Combo("Apply visual preset",&g,lighting::grade_names)){lighting::apply_preset(g);log_lighting_ui("preset");}
     g=lighting::grade.load();

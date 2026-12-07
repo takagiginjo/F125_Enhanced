@@ -14,8 +14,8 @@ float2 Decode(float4 v) { return (v.rg * 2.0 - 1.0) * (v.b * 64.0); }
 // Heuristic only: reverse-depth near field + relatively stationary motion.
 // No screen rectangle and no global scene-depth continuity test.
 float carProtection(float4 packedVelocity){
-    float close=smoothstep(0.035,0.10,packedVelocity.a);
-    float stationary=1.0-smoothstep(0.75,4.0,length(Decode(packedVelocity)));
+    float close=smoothstep(0.025,0.085,packedVelocity.a);
+    float stationary=1.0-smoothstep(0.75,5.5,length(Decode(packedVelocity)));
     return saturate(close*stationary);
 }
 #endif
@@ -88,8 +88,17 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target0 {
         #elif THIN_DETAIL == 4
         // Keep the unrestricted background; exclude likely stationary
         // near-car samples from the moving background's accumulation.
-        float protectedTap=carProtection(inputVelocityBuffer.Load(int3(q,0)));
+        float4 sv=inputVelocityBuffer.Load(int3(q,0));
+        float protectedTap=carProtection(sv);
         float wt=1.0-protectedTap*(1.0-protectedCenter);
+        // Moving close wheels must not pull colour across the silhouette.
+        // Leave far/far taps unrestricted to preserve the fence experiment.
+        float nearSurface=smoothstep(0.025,0.085,max(cv.a,sv.a));
+        float depthBreak=smoothstep(0.003,0.025,abs(cv.a-sv.a));
+        float2 ov=Decode(sv);
+        float motionBreak=smoothstep(2.0,max(5.0,radius*0.8),length(ov-v));
+        float reject=max(depthBreak,motionBreak*0.65);
+        wt*=1.0-nearSurface*reject;
         #else
         float4 sv = inputVelocityBuffer.Load(int3(q,0));
         float2 other = Decode(sv);
