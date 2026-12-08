@@ -1,0 +1,39 @@
+name: Music Replacer Enhanced v1.0.5
+on:
+  workflow_dispatch:
+  push:
+    branches: [music-replacer-enhanced-test]
+    paths:
+      - 'music-replacer-build/**'
+      - '.github/workflows/music-replacer-enhanced.yml'
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: JaySedz/swofty-addons
+          ref: e9a28ed49c281c2afdd1bf0892c1e2df64988bec
+          path: upstream
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Apply fade fix
+        run: python music-replacer-build/patch.py
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Build and package
+        working-directory: upstream/music-replacer
+        shell: cmd
+        run: |
+          call build.bat || exit /b 1
+          call package.bat || exit /b 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Music-Replacer-Enhanced-1.0.5-test
+          path: upstream/music-replacer/dist/sedz.music-replacer.swoftyaddon
+          if-no-files-found: error
