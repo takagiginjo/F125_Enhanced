@@ -1,4 +1,4 @@
-name: Music Replacer Enhanced v1.0.5
+name: Music Replacer Enhanced v1.1.0 beta
 on:
   workflow_dispatch:
   push:
@@ -23,6 +23,8 @@ jobs:
           python-version: '3.12'
       - name: Apply fade fix
         run: python music-replacer-build/patch.py
+      - name: Apply metadata beta
+        run: python music-replacer-build/metadata.py
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
@@ -37,6 +39,6 @@ jobs:
           call package.bat || exit /b 1
       - uses: actions/upload-artifact@v4
         with:
-          name: Music-Replacer-Enhanced-1.0.5-test
+          name: Music-Replacer-Enhanced-1.1.0-beta.1
           path: upstream/music-replacer/dist/sedz.music-replacer.swoftyaddon
           if-no-files-found: error
