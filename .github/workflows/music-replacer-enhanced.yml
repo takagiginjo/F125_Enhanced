@@ -30,7 +30,10 @@ jobs:
         working-directory: upstream/music-replacer
         shell: cmd
         run: |
-          call build.bat || exit /b 1
+          if not exist build mkdir build
+          if not exist bin mkdir bin
+          call build_deps.bat || exit /b 1
+          cl /nologo /utf-8 /std:c++latest /Zc:preprocessor /permissive- /EHsc /O2 /W3 /MT /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /DWIN32_LEAN_AND_MEAN /Iinclude /Ibuild\deps\include helper\src\main.cpp build\deps\lib\opus.lib /Fobuild\ /Fe:bin\music-replacer-helper.exe /link /NOLOGO /SUBSYSTEM:CONSOLE || exit /b 1
           call package.bat || exit /b 1
       - uses: actions/upload-artifact@v4
         with:
