@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
+#include <memory>
 #include <unordered_map>
 #include <unordered_set>
 #include "cas_resize.h"
@@ -141,7 +142,57 @@ static std::atomic<unsigned> swaps{0};
 static std::unordered_set<uint64_t> logged_binds;
 static std::atomic<int> soft_rejection{0};
 static std::unordered_map<uint64_t,std::array<pipeline,28>> soft_clones;
-struct light_set { int kind=-1; uint64_t hash=0; std::array<pipeline,lighting::step_count*lighting::grade_variant_count> variants{}; std::array<pipeline,lighting::custom_count> custom{}; pipeline test{}; };
+// Deep-copy the pipeline creation descriptors: callback pointers are temporary.
+struct colour_recipe {
+    pipeline_layout layout{};
+    uint32_t target=0;
+    std::vector<pipeline_subobject> subs;
+    std::vector<std::shared_ptr<void>> storage;
+    template<class T> T *keep(const T *src,size_t n) {
+        if(!src||!n)return nullptr;
+        auto v=std::make_shared<std::vector<T>>(src,src+n);
+        auto ptr=v->data(); storage.emplace_back(std::move(v)); return ptr;
+    }
+    bool capture(pipeline_layout l,uint32_t count,const pipeline_subobject *src,uint32_t index) {
+        layout=l;target=index;subs.assign(src,src+count);
+        using S=pipeline_subobject_type;
+        for(auto &s:subs){
+            if(!s.count){s.data=nullptr;continue;}
+            if(!s.data)return false;
+            switch(s.type){
+            case S::vertex_shader:case S::hull_shader:case S::domain_shader:
+            case S::geometry_shader:case S::pixel_shader:case S::compute_shader:
+            case S::amplification_shader:case S::mesh_shader:{
+                auto d=keep(static_cast<const shader_desc*>(s.data),s.count);
+                for(uint32_t i=0;i<s.count;++i){
+                    if(d[i].spec_constants)return false;
+                    d[i].code=keep(static_cast<const unsigned char*>(d[i].code),d[i].code_size);
+                    if(d[i].code_size&&!d[i].code)return false;
+                    if(d[i].entry_point)d[i].entry_point=keep(d[i].entry_point,strlen(d[i].entry_point)+1);
+                    d[i].spec_constant_ids=nullptr;d[i].spec_constant_values=nullptr;
+                }
+                s.data=d;break;}
+            case S::input_layout:{
+                auto d=keep(static_cast<const input_element*>(s.data),s.count);
+                for(uint32_t i=0;i<s.count;++i)if(d[i].semantic)d[i].semantic=keep(d[i].semantic,strlen(d[i].semantic)+1);
+                s.data=d;break;}
+            case S::stream_output_state:s.data=keep(static_cast<const stream_output_desc*>(s.data),s.count);break;
+            case S::blend_state:s.data=keep(static_cast<const blend_desc*>(s.data),s.count);break;
+            case S::rasterizer_state:s.data=keep(static_cast<const rasterizer_desc*>(s.data),s.count);break;
+            case S::depth_stencil_state:s.data=keep(static_cast<const depth_stencil_desc*>(s.data),s.count);break;
+            case S::primitive_topology:s.data=keep(static_cast<const primitive_topology*>(s.data),s.count);break;
+            case S::depth_stencil_format:case S::render_target_formats:s.data=keep(static_cast<const format*>(s.data),s.count);break;
+            case S::dynamic_pipeline_states:s.data=keep(static_cast<const dynamic_state*>(s.data),s.count);break;
+            case S::sample_mask:case S::sample_count:case S::viewport_count:case S::max_vertex_count:
+                s.data=keep(static_cast<const uint32_t*>(s.data),s.count);break;
+            case S::flags:s.data=keep(static_cast<const pipeline_flags*>(s.data),s.count);break;
+            default:return false;
+            }
+        }
+        return target<subs.size() && subs[target].count==1;
+    }
+};
+struct light_set { int kind=-1; uint64_t hash=0; std::array<pipeline,lighting::step_count*lighting::grade_variant_count> variants{}; std::unordered_map<int,pipeline> custom; std::shared_ptr<colour_recipe> recipe; pipeline test{}; };
 static std::unordered_map<uint64_t,light_set> light_clones;
 static std::unordered_set<uint64_t> light_logged;
 struct light_record { pipeline original{},bound{}; pipeline_stage stages{}; int v=-1,g=-1;bool test=false; };
@@ -165,7 +216,27 @@ static void save_bloom_edge(int edge){
         if(logfile){fprintf(logfile,"Lighting: BloomFenceMode save failed (%lu)\n",static_cast<unsigned long>(GetLastError()));fflush(logfile);}
     }
 }
-static pipeline select_light(const light_set &s,int &v,int &g,bool &test){
+// Lazy native PSO cache: never destroy a potentially in-flight clone to evict it.
+static pipeline get_custom(device *dev,light_set &s,int n){
+    if(auto i=s.custom.find(n);i!=s.custom.end())return i->second;
+    if(!s.recipe||n<0||n>=lighting::custom_count)return {};
+    auto &r=*s.recipe;
+    auto original=*static_cast<const shader_desc*>(r.subs[r.target].data);
+    auto bytes=lighting::build(original.code,original.code_size,s.hash,lighting::custom_bloom,0,false,n);
+    pipeline out{};
+    if(bytes){
+        auto copy=r.subs;auto shader=original;
+        shader.code=bytes->GetBufferPointer();shader.code_size=bytes->GetBufferSize();shader.entry_point=nullptr;
+        copy[r.target].data=&shader;
+        const bool was=internal;internal=true;
+        if(!dev->create_pipeline(r.layout,static_cast<uint32_t>(copy.size()),copy.data(),&out))out={};
+        internal=was;
+    }
+    s.custom.emplace(n,out);
+    if(logfile){fprintf(logfile,"Fine colour clone C=%d V=%d T=%d ready=%d cache=%zu\n",lighting::contrast_value(lighting::contrast_index(n)),lighting::signed_value(lighting::vibrancy_index(n)),lighting::signed_value(lighting::temperature_index(n)),out.handle!=0,s.custom.size());fflush(logfile);}
+    return out;
+}
+static pipeline select_light(device *dev,light_set &s,int &v,int &g,bool &test){
     v=lighting::values[s.kind].load();g=s.kind==lighting::Bloom?lighting::grade_variant():0;
     int edge=bloom_edge_test.load();
     if(edge && s.kind==lighting::Radius)v=edge==1?lighting::neutral:5; // 100 or 150%
@@ -175,7 +246,7 @@ static pipeline select_light(const light_set &s,int &v,int &g,bool &test){
         v=lighting::custom_bloom;
         int n=lighting::custom_index.load();
         g=lighting::grade_variant_count+n; // distinct record identity
-        return s.custom[n].handle?s.custom[n]:s.variants[v];
+        auto custom=get_custom(dev,s,n);return custom.handle?custom:s.variants[v];
     }
     return test?s.test:s.variants[g*lighting::step_count+v];
 }
@@ -246,17 +317,17 @@ static void overlay(effect_runtime *) {
     }
     if(g==5)ImGui::TextUnformatted("Rockport: warm amber balance and reduced saturation. 0% = native grade.");
     if(ImGui::CollapsingHeader("Native live colour editor",ImGuiTreeNodeFlags_DefaultOpen)){
-        int n=lighting::custom_index.load(), c=n/25, vib=(n/5)%5, t=n%5;
+        int n=lighting::custom_index.load(), c=lighting::contrast_index(n), vib=lighting::vibrancy_index(n), t=lighting::temperature_index(n);
         char a[24],b[24],d[24];
-        snprintf(a,sizeof(a),"%d%%%%",lighting::contrasts[c]);
-        snprintf(b,sizeof(b),"%+d%%%%",lighting::vibrancies[vib]);
-        snprintf(d,sizeof(d),"%+d%%%%",lighting::temperatures[t]);
-        bool change=ImGui::SliderInt("Contrast",&c,0,4,a);
-        change=ImGui::SliderInt("Vibrancy",&vib,0,4,b)||change;
-        change=ImGui::SliderInt("Colour temperature",&t,0,4,d)||change;
-        if(ImGui::Button("Rockport inspired")){c=2;vib=1;t=4;change=true;}
+        snprintf(a,sizeof(a),"%d%%%%",lighting::contrast_value(c));
+        snprintf(b,sizeof(b),"%+d%%%%",lighting::signed_value(vib));
+        snprintf(d,sizeof(d),"%+d%%%%",lighting::signed_value(t));
+        bool change=ImGui::SliderInt("Contrast",&c,0,lighting::contrast_count-1,a);
+        change=ImGui::SliderInt("Vibrancy",&vib,0,lighting::signed_count-1,b)||change;
+        change=ImGui::SliderInt("Colour temperature",&t,0,lighting::signed_count-1,d)||change;
+        if(ImGui::Button("Rockport inspired")){c=10;vib=10;t=40;change=true;}
         ImGui::SameLine();
-        if(ImGui::Button("Neutral custom")){c=2;vib=2;t=2;change=true;}
+        if(ImGui::Button("Neutral custom")){c=10;vib=20;t=20;change=true;}
         if(change){
             lighting::custom_index.store(lighting::encode_custom(c,vib,t));
             lighting::grade.store(6);lighting::save();
@@ -264,7 +335,7 @@ static void overlay(effect_runtime *) {
             log_lighting_ui("custom_live");
         }
         if(lighting::grade.load()==6)ImGui::Text("Custom active: bloom fixed at launch value %d%%; other lighting controls remain live.",lighting::steps[lighting::custom_bloom]);
-        ImGui::TextUnformatted("Five steps per slider. Cool negative / warm positive. Select a native grade to leave Custom.");
+        ImGui::TextUnformatted("5% increments. Cool negative / warm positive. New combinations may briefly compile on first use.");
     }
     for(int i=0;i<lighting::Count;++i){
         int v=lighting::values[i].load();
@@ -366,12 +437,9 @@ static void on_pipeline(device *dev,pipeline_layout layout,uint32_t count,const 
                 if(!dev->create_pipeline(layout,count,copy.data(),&ls.variants[g*lighting::step_count+v]))ls.variants[g*lighting::step_count+v]={};
             }
             if(lk==lighting::Bloom){
-                for(int n=0;n<lighting::custom_count;++n){
-                    auto bytes=lighting::build(d.code,d.code_size,h,lighting::custom_bloom,0,false,n);
-                    if(!bytes)continue;
-                    shader_desc shader=d;shader.code=bytes->GetBufferPointer();shader.code_size=bytes->GetBufferSize();shader.entry_point=nullptr;copy[i].data=&shader;
-                    if(!dev->create_pipeline(layout,count,copy.data(),&ls.custom[n]))ls.custom[n]={};
-                }
+                auto recipe=std::make_shared<colour_recipe>();
+                if(recipe->capture(layout,count,subs,i))ls.recipe=std::move(recipe);
+                if(lighting::grade.load()==6&&ls.recipe)get_custom(dev,ls,lighting::custom_index.load());
                 auto bytes=lighting::build(d.code,d.code_size,h,11,0,true);
                 if(bytes){shader_desc shader=d;shader.code=bytes->GetBufferPointer();shader.code_size=bytes->GetBufferSize();shader.entry_point=nullptr;copy[i].data=&shader;
                 if(!dev->create_pipeline(layout,count,copy.data(),&ls.test))ls.test={};}
@@ -379,8 +447,8 @@ static void on_pipeline(device *dev,pipeline_layout layout,uint32_t count,const 
             internal=false;
             std::lock_guard<std::mutex> lock(guard);
             int ok=0;for(auto x:ls.variants)if(x.handle)++ok;
-            light_clones[p.handle]=ls;
-            if(logfile&&lk==lighting::Bloom){int n=0;for(auto x:ls.custom)if(x.handle)++n;fprintf(logfile,"Native live grade clones=%d/%d bloom=%d\n",n,lighting::custom_count,lighting::steps[lighting::custom_bloom]);fflush(logfile);}
+            if(logfile&&lk==lighting::Bloom){fprintf(logfile,"Fine colour lazy cache available=%d initial=%zu bloom=%d\n",ls.recipe!=nullptr,ls.custom.size(),lighting::steps[lighting::custom_bloom]);fflush(logfile);}
+            light_clones[p.handle]=std::move(ls);
             if(logfile){fprintf(logfile,"Lighting %016llx kind=%d clones=%d diagnostic=%d\n",(unsigned long long)h,lk,ok,ls.test.handle!=0);fflush(logfile);}
             continue;
         }
@@ -499,14 +567,14 @@ static void on_pipeline(device *dev,pipeline_layout layout,uint32_t count,const 
 }
 static void on_destroy_pipeline(device *dev,pipeline p) {
     if(internal) return;
-    pipeline light_test{};std::array<pipeline,lighting::custom_count> custom{};std::array<pipeline,lighting::step_count*lighting::grade_variant_count> lights{};std::array<pipeline,28> soft{}, aggressive{};std::array<pipeline,10> sharp{};
+    pipeline light_test{};std::unordered_map<int,pipeline> custom;std::array<pipeline,lighting::step_count*lighting::grade_variant_count> lights{};std::array<pipeline,28> soft{}, aggressive{};std::array<pipeline,10> sharp{};
     {std::lock_guard<std::mutex> g(guard);
     ca_pipelines.erase(p.handle);
     auto sh=sharpen_clones.find(p.handle);if(sh!=sharpen_clones.end()){sharp=sh->second.variants;sharpen_clones.erase(sh);}
-    auto l=light_clones.find(p.handle);if(l!=light_clones.end()){lights=l->second.variants;custom=l->second.custom;light_test=l->second.test;light_clones.erase(l);}
+    auto l=light_clones.find(p.handle);if(l!=light_clones.end()){lights=l->second.variants;custom=std::move(l->second.custom);light_test=l->second.test;light_clones.erase(l);}
     auto s=soft_clones.find(p.handle);if(s!=soft_clones.end()){soft=s->second;soft_clones.erase(s);}
     auto a=strong_native.find(p.handle);if(a!=strong_native.end()){aggressive=a->second;strong_native.erase(a);}}
-    internal=true;for(auto x:sharp)if(x.handle)dev->destroy_pipeline(x);for(auto x:lights)if(x.handle)dev->destroy_pipeline(x);for(auto x:custom)if(x.handle)dev->destroy_pipeline(x);if(light_test.handle)dev->destroy_pipeline(light_test);for(auto x:soft)if(x.handle)dev->destroy_pipeline(x);for(auto x:aggressive)if(x.handle)dev->destroy_pipeline(x);internal=false;
+    internal=true;for(auto x:sharp)if(x.handle)dev->destroy_pipeline(x);for(auto x:lights)if(x.handle)dev->destroy_pipeline(x);for(auto &x:custom)if(x.second.handle)dev->destroy_pipeline(x.second);if(light_test.handle)dev->destroy_pipeline(light_test);for(auto x:soft)if(x.handle)dev->destroy_pipeline(x);for(auto x:aggressive)if(x.handle)dev->destroy_pipeline(x);internal=false;
     std::array<pipeline,7> replacement{}, native{}, thin{}, strong{}, unfiltered{}, no_depth{}, car_mask{}, car_depth{};
     std::array<pipeline,28> high{};
     { std::lock_guard<std::mutex> g(guard); auto hi=quality_clones.find(p.handle); if(hi!=quality_clones.end()){high=hi->second;quality_clones.erase(hi);} auto cm=car_clones.find(p.handle);if(cm!=car_clones.end()){car_mask=cm->second;car_clones.erase(cm);} auto cn=car_native.find(p.handle);if(cn!=car_native.end()){car_depth=cn->second;car_native.erase(cn);} auto u=unfiltered_clones.find(p.handle);if(u!=unfiltered_clones.end()){unfiltered=u->second;unfiltered_clones.erase(u);} auto nd=unfiltered_native.find(p.handle);if(nd!=unfiltered_native.end()){no_depth=nd->second;unfiltered_native.erase(nd);} mb_pipelines.erase(p.handle); auto ti=thin_clones.find(p.handle);if(ti!=thin_clones.end()){thin=ti->second;thin_clones.erase(ti);} auto si=strong_clones.find(p.handle);if(si!=strong_clones.end()){strong=si->second;strong_clones.erase(si);} auto i=clones.find(p.handle); if(i!=clones.end()){replacement=i->second;clones.erase(i);} auto n=native_clones.find(p.handle); if(n!=native_clones.end()){native=n->second;native_clones.erase(n);} }
@@ -537,11 +605,11 @@ static void on_bind(command_list *cl,pipeline_stage stages,pipeline p) {
     }
     if(it!=light_clones.end()){
         is_light=true;auto &s=it->second;int v,gidx;bool test;
-        light=select_light(s,v,gidx,test);
+        light=select_light(cl->get_device(),s,v,gidx,test);
         light_seen[s.kind].fetch_add(1,std::memory_order_relaxed);
         light_state[s.kind].store(light.handle?2:(!test&&lighting::is_native(s.kind,v)&&gidx==0?1:0),std::memory_order_relaxed);
         if(ps||cs){auto &rec=light_recorded[cl];light_record item{p,light,stages,v,gidx,test};if(ps)rec.ps=item;if(cs)rec.cs=item;}
-        uint64_t key=s.hash^(uint64_t(gidx*lighting::step_count+v+1+(test?lighting::grade_variant_count*lighting::step_count:0))<<56);
+        uint64_t key=s.hash^(uint64_t(gidx*lighting::step_count+v+1+(test?lighting::grade_variant_count*lighting::step_count:0))*0x9e3779b97f4a7c15ull);
         if(logfile&&light_logged.insert(key).second){fprintf(logfile,"Lighting bind %016llx value=%d grade=%d test=%d replacement=%d\n",(unsigned long long)s.hash,lighting::display_value(s.kind,v),gidx,test?1:0,light.handle!=0);fflush(logfile);}
     }}
     if(is_light){if(light.handle){internal=true;cl->bind_pipeline(stages,light);internal=false;}return;}
@@ -606,7 +674,7 @@ static void light_call(command_list *cl,bool compute){
         if(!r.original.handle)return;
         auto it=light_clones.find(r.original.handle);if(it==light_clones.end())return;
         auto &s=it->second;int v,g;bool test;
-        auto chosen=select_light(s,v,g,test);
+        auto chosen=select_light(cl->get_device(),s,v,g,test);
         if(r.v!=v||r.g!=g||r.test!=test||r.bound.handle!=chosen.handle){
             target=chosen.handle?chosen:r.original;stages=r.stages;rebind=true;
             r.bound=chosen;r.v=v;r.g=g;r.test=test;
@@ -657,7 +725,7 @@ static void binding(command_list *cl,pipeline_layout l,uint32_t param,const char
 static void on_constants(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,uint32_t first,uint32_t count,const void*) { binding(cl,l,param,"constants",first,count); }
 static void on_descriptors(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,const descriptor_table_update &u) { binding(cl,l,param,"push_descriptors",u.binding,u.count); }
 static void on_tables(command_list *cl,shader_stage,pipeline_layout l,uint32_t first,uint32_t count,const descriptor_table*,uint32_t,const uint32_t*) { binding(cl,l,first,"tables",first,count); }
-extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.22 native live colour experiment";
+extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.23 fine live colour experiment";
 extern "C" __declspec(dllexport) const char *DESCRIPTION="Native CAS bypass and experimental Vector Motion Blur";
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime) {
     if(!reshade::register_addon(addon,runtime)) return false;

@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -19,24 +20,31 @@ inline std::array<std::atomic<int>,Count> values{};
 inline std::atomic<int> grade{0};
 inline std::atomic<int> rockport{4}; // 25% increments, 0..200%
 inline constexpr int grade_variant_count=13;
-inline constexpr int custom_steps=5, custom_count=125;
-inline constexpr int contrasts[]={50,75,100,125,150};
-inline constexpr int vibrancies[]={-100,-50,0,50,100};
-inline constexpr int temperatures[]={-100,-50,0,50,100};
-inline std::atomic<int> custom_index{62};
+// Save actual percentages, not indices, to preserve existing INI settings.
+inline constexpr int custom_step=5, contrast_count=21, signed_count=41;
+inline constexpr int custom_count=contrast_count*signed_count*signed_count;
+inline constexpr int contrast_value(int i){return 50+custom_step*i;}
+inline constexpr int signed_value(int i){return -100+custom_step*i;}
+inline constexpr int encode_custom(int c,int v,int t){return (c*signed_count+v)*signed_count+t;}
+inline constexpr int contrast_index(int n){return n/(signed_count*signed_count);}
+inline constexpr int vibrancy_index(int n){return (n/signed_count)%signed_count;}
+inline constexpr int temperature_index(int n){return n%signed_count;}
+inline std::atomic<int> custom_index{encode_custom(10,20,20)};
 inline int custom_bloom=neutral;
-inline int nearest_custom(int v,const int *a){int n=0;for(int i=1;i<5;++i)if(std::abs(v-a[i])<std::abs(v-a[n]))n=i;return n;}
-inline int encode_custom(int c,int v,int t){return c*25+v*5+t;}
+inline int contrast_step(int v){return (std::clamp(v,50,150)-50+2)/5;}
+inline int signed_step(int v){return (std::clamp(v,-100,100)+100+2)/5;}
+static_assert(custom_count==35301 && encode_custom(20,40,40)==custom_count-1);
+static_assert(contrast_value(10)==100 && signed_value(20)==0);
 inline void load_custom(){
- int c=nearest_custom(static_cast<int>(GetPrivateProfileIntA("CustomGrade","Contrast",100,".\\F125Enhanced.ini")),contrasts);
- int v=nearest_custom(static_cast<int>(GetPrivateProfileIntA("CustomGrade","Vibrancy",0,".\\F125Enhanced.ini")),vibrancies);
- int t=nearest_custom(static_cast<int>(GetPrivateProfileIntA("CustomGrade","Temperature",0,".\\F125Enhanced.ini")),temperatures);
+ int c=contrast_step(static_cast<int>(GetPrivateProfileIntA("CustomGrade","Contrast",100,".\\F125Enhanced.ini")));
+ int v=signed_step(static_cast<int>(GetPrivateProfileIntA("CustomGrade","Vibrancy",0,".\\F125Enhanced.ini")));
+ int t=signed_step(static_cast<int>(GetPrivateProfileIntA("CustomGrade","Temperature",0,".\\F125Enhanced.ini")));
  custom_index.store(encode_custom(c,v,t));
 }
 inline bool save_custom(){
  int n=custom_index.load();char b[16];bool ok=true;
  const char *keys[]={"Contrast","Vibrancy","Temperature"};
- int vals[]={contrasts[n/25],vibrancies[(n/5)%5],temperatures[n%5]};
+ int vals[]={contrast_value(contrast_index(n)),signed_value(vibrancy_index(n)),signed_value(temperature_index(n))};
  for(int i=0;i<3;++i){snprintf(b,sizeof(b),"%d",vals[i]);if(!WritePrivateProfileStringA("CustomGrade",keys[i],b,".\\F125Enhanced.ini"))ok=false;}
  return ok;
 }
@@ -155,7 +163,7 @@ inline bool patch(std::string &ir,uint64_t h,int v,int g,bool test=false,int cus
  for(int i=0;i<3;++i){std::string n=std::to_string(i);code+="  %f125_delta"+n+" = fsub fast float %"+std::to_string(287+i)+", %f125_luma\n  %f125_sat"+n+" = fmul fast float %f125_delta"+n+", "+fp(saturation)+"\n  %f125_mix"+n+" = fadd fast float %f125_sat"+n+", %f125_luma\n  %f125_rgb"+n+" = fmul fast float %f125_mix"+n+", "+fp(balance[i])+"\n";}
  if(custom>=0){
   if(custom>=custom_count)return false;
-  const float contrast=contrasts[custom/25]*.01f, vib=vibrancies[(custom/5)%5]*.01f, temp=temperatures[custom%5]*.01f;
+  const float contrast=contrast_value(contrast_index(custom))*.01f, vib=signed_value(vibrancy_index(custom))*.01f, temp=signed_value(temperature_index(custom))*.01f;
   code+="  %f125_cs0 = fmul fast float %f125_delta0, %f125_delta0\n  %f125_cs1 = fmul fast float %f125_delta1, %f125_delta1\n  %f125_cs2 = fmul fast float %f125_delta2, %f125_delta2\n  %f125_cs01 = fadd fast float %f125_cs0, %f125_cs1\n  %f125_cs = fadd fast float %f125_cs01, %f125_cs2\n  %f125_chroma = fmul fast float %f125_cs, 2.000000e+00\n  %f125_chi = fcmp ogt float %f125_chroma, 1.000000e+00\n  %f125_cclamp = select i1 %f125_chi, float 1.000000e+00, float %f125_chroma\n  %f125_vm = fsub fast float 1.000000e+00, %f125_cclamp\n  %f125_v = fmul fast float %f125_vm, "+fp(vib)+"\n";
   const float gains[]={1.f+.10f*temp,1.f+.035f*temp,1.f-.20f*temp};
   for(int i=0;i<3;++i){auto n=std::to_string(i);auto orig="%"+std::to_string(287+i);
