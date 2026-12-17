@@ -31,7 +31,7 @@ inline bool patch(std::string &ir,uint64_t hash,int preset,int quality=0) {
     if(ir.find(generation?"define void @generate_velocity_buffer()":"define void @apply()")==std::string::npos) return false;
     if(quality && legacy) {
         const std::string cap=hash==0x729704b01104a696ull?"9.000000e+00":"1.500000e+01";
-        const char *target=quality==16?"1.700000e+01":quality==32?"3.300000e+01":quality==64?"6.500000e+01":nullptr;
+        const char *target=quality==8?"8.000000e+00":quality==16?"1.600000e+01":nullptr;
         if(!target) return false;
         if(!replace_once(ir,"%269 = call float @dx.op.binary.f32(i32 36, float %268, float "+cap+")",
             std::string("%269 = call float @dx.op.binary.f32(i32 36, float %268, float ")+target+")")) return false;
