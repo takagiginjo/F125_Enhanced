@@ -1,4 +1,7 @@
 // Native apply_new ABI, based on the two captured DXIL variants.
+#ifndef BLUR_TAPS
+#define BLUR_TAPS 8
+#endif
 #ifndef SHUTTER
 #define SHUTTER 50
 #endif
@@ -79,8 +82,8 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target0 {
 #endif
 #endif
     float3 sum = center; float weight = 1.0;
-    [loop] for (int i=0;i<31;++i) {
-        float t = (float(i)+0.5)/31.0*2.0-1.0;
+    [loop] for (int i=0;i<BLUR_TAPS-1;++i) {
+        float t = (float(i)+0.5)/float(BLUR_TAPS-1)*2.0-1.0;
         int2 q = int2(round(float2(p)+span*t));
         if (any(q<lo) || any(q>hi)) continue;
         #if THIN_DETAIL == 3
