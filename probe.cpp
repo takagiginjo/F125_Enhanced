@@ -37,41 +37,76 @@
 #include <cstring>
 #include "lighting.hpp"
 #include "fps_limiter.hpp"
-#include "mb_0.h"
-#include "mb_25.h"
-#include "mb_50.h"
-#include "mb_75.h"
-#include "mb_100.h"
-#include "mb_150.h"
-#include "mb_200.h"
-#include "mb_thin_0.h"
-#include "mb_thin_25.h"
-#include "mb_thin_50.h"
-#include "mb_thin_75.h"
-#include "mb_thin_100.h"
-#include "mb_thin_150.h"
-#include "mb_thin_200.h"
-#include "mb_strong_0.h"
-#include "mb_strong_25.h"
-#include "mb_strong_50.h"
-#include "mb_strong_75.h"
-#include "mb_strong_100.h"
-#include "mb_strong_150.h"
-#include "mb_strong_200.h"
-#include "mb_unfiltered_0.h"
-#include "mb_unfiltered_25.h"
-#include "mb_unfiltered_50.h"
-#include "mb_unfiltered_75.h"
-#include "mb_unfiltered_100.h"
-#include "mb_unfiltered_150.h"
-#include "mb_unfiltered_200.h"
-#include "mb_car_0.h"
-#include "mb_car_25.h"
-#include "mb_car_50.h"
-#include "mb_car_75.h"
-#include "mb_car_100.h"
-#include "mb_car_150.h"
-#include "mb_car_200.h"
+#include "mb_q8_d0_s0.h"
+#include "mb_q8_d0_s25.h"
+#include "mb_q8_d0_s50.h"
+#include "mb_q8_d0_s75.h"
+#include "mb_q8_d0_s100.h"
+#include "mb_q8_d0_s150.h"
+#include "mb_q8_d0_s200.h"
+#include "mb_q8_d1_s0.h"
+#include "mb_q8_d1_s25.h"
+#include "mb_q8_d1_s50.h"
+#include "mb_q8_d1_s75.h"
+#include "mb_q8_d1_s100.h"
+#include "mb_q8_d1_s150.h"
+#include "mb_q8_d1_s200.h"
+#include "mb_q8_d2_s0.h"
+#include "mb_q8_d2_s25.h"
+#include "mb_q8_d2_s50.h"
+#include "mb_q8_d2_s75.h"
+#include "mb_q8_d2_s100.h"
+#include "mb_q8_d2_s150.h"
+#include "mb_q8_d2_s200.h"
+#include "mb_q8_d3_s0.h"
+#include "mb_q8_d3_s25.h"
+#include "mb_q8_d3_s50.h"
+#include "mb_q8_d3_s75.h"
+#include "mb_q8_d3_s100.h"
+#include "mb_q8_d3_s150.h"
+#include "mb_q8_d3_s200.h"
+#include "mb_q8_d4_s0.h"
+#include "mb_q8_d4_s25.h"
+#include "mb_q8_d4_s50.h"
+#include "mb_q8_d4_s75.h"
+#include "mb_q8_d4_s100.h"
+#include "mb_q8_d4_s150.h"
+#include "mb_q8_d4_s200.h"
+#include "mb_q16_d0_s0.h"
+#include "mb_q16_d0_s25.h"
+#include "mb_q16_d0_s50.h"
+#include "mb_q16_d0_s75.h"
+#include "mb_q16_d0_s100.h"
+#include "mb_q16_d0_s150.h"
+#include "mb_q16_d0_s200.h"
+#include "mb_q16_d1_s0.h"
+#include "mb_q16_d1_s25.h"
+#include "mb_q16_d1_s50.h"
+#include "mb_q16_d1_s75.h"
+#include "mb_q16_d1_s100.h"
+#include "mb_q16_d1_s150.h"
+#include "mb_q16_d1_s200.h"
+#include "mb_q16_d2_s0.h"
+#include "mb_q16_d2_s25.h"
+#include "mb_q16_d2_s50.h"
+#include "mb_q16_d2_s75.h"
+#include "mb_q16_d2_s100.h"
+#include "mb_q16_d2_s150.h"
+#include "mb_q16_d2_s200.h"
+#include "mb_q16_d3_s0.h"
+#include "mb_q16_d3_s25.h"
+#include "mb_q16_d3_s50.h"
+#include "mb_q16_d3_s75.h"
+#include "mb_q16_d3_s100.h"
+#include "mb_q16_d3_s150.h"
+#include "mb_q16_d3_s200.h"
+#include "mb_q16_d4_s0.h"
+#include "mb_q16_d4_s25.h"
+#include "mb_q16_d4_s50.h"
+#include "mb_q16_d4_s75.h"
+#include "mb_q16_d4_s100.h"
+#include "mb_q16_d4_s150.h"
+#include "mb_q16_d4_s200.h"
 using namespace reshade::api;
 static_assert(RESHADE_API_VERSION == 20, "Build with ReShade 6.8.0 SDK");
 static std::mutex guard;
@@ -118,23 +153,21 @@ static std::unordered_map<uint64_t,sharpen_set> sharpen_clones;
 static std::unordered_set<uint64_t> sharpen_logged;
 static std::array<std::atomic<unsigned>,lighting::Count> light_seen{};
 static std::array<std::atomic<int>,lighting::Count> light_state{};
-static const blob variants[] = {{mb_0,sizeof(mb_0)},{mb_25,sizeof(mb_25)},{mb_50,sizeof(mb_50)},{mb_75,sizeof(mb_75)},{mb_100,sizeof(mb_100)},{mb_150,sizeof(mb_150)},{mb_200,sizeof(mb_200)}};
-static const blob thin_variants[]={{mb_thin_0,sizeof(mb_thin_0)},{mb_thin_25,sizeof(mb_thin_25)},{mb_thin_50,sizeof(mb_thin_50)},{mb_thin_75,sizeof(mb_thin_75)},{mb_thin_100,sizeof(mb_thin_100)},{mb_thin_150,sizeof(mb_thin_150)},{mb_thin_200,sizeof(mb_thin_200)}};
-static const blob strong_variants[]={{mb_strong_0,sizeof(mb_strong_0)},{mb_strong_25,sizeof(mb_strong_25)},{mb_strong_50,sizeof(mb_strong_50)},{mb_strong_75,sizeof(mb_strong_75)},{mb_strong_100,sizeof(mb_strong_100)},{mb_strong_150,sizeof(mb_strong_150)},{mb_strong_200,sizeof(mb_strong_200)}};
-static const blob unfiltered_variants[]={{mb_unfiltered_0,sizeof(mb_unfiltered_0)},{mb_unfiltered_25,sizeof(mb_unfiltered_25)},{mb_unfiltered_50,sizeof(mb_unfiltered_50)},{mb_unfiltered_75,sizeof(mb_unfiltered_75)},{mb_unfiltered_100,sizeof(mb_unfiltered_100)},{mb_unfiltered_150,sizeof(mb_unfiltered_150)},{mb_unfiltered_200,sizeof(mb_unfiltered_200)}};
-static const blob car_variants[]={{mb_car_0,sizeof(mb_car_0)},{mb_car_25,sizeof(mb_car_25)},{mb_car_50,sizeof(mb_car_50)},{mb_car_75,sizeof(mb_car_75)},{mb_car_100,sizeof(mb_car_100)},{mb_car_150,sizeof(mb_car_150)},{mb_car_200,sizeof(mb_car_200)}};
-static std::unordered_map<uint64_t,std::array<pipeline,7>> car_clones, car_native;
-static std::unordered_map<uint64_t,std::array<pipeline,7>> unfiltered_clones, unfiltered_native;
+static const blob vector_variants[2][5][7]={{{{mb_q8_d0_s0,sizeof(mb_q8_d0_s0)},{mb_q8_d0_s25,sizeof(mb_q8_d0_s25)},{mb_q8_d0_s50,sizeof(mb_q8_d0_s50)},{mb_q8_d0_s75,sizeof(mb_q8_d0_s75)},{mb_q8_d0_s100,sizeof(mb_q8_d0_s100)},{mb_q8_d0_s150,sizeof(mb_q8_d0_s150)},{mb_q8_d0_s200,sizeof(mb_q8_d0_s200)}},{{mb_q8_d1_s0,sizeof(mb_q8_d1_s0)},{mb_q8_d1_s25,sizeof(mb_q8_d1_s25)},{mb_q8_d1_s50,sizeof(mb_q8_d1_s50)},{mb_q8_d1_s75,sizeof(mb_q8_d1_s75)},{mb_q8_d1_s100,sizeof(mb_q8_d1_s100)},{mb_q8_d1_s150,sizeof(mb_q8_d1_s150)},{mb_q8_d1_s200,sizeof(mb_q8_d1_s200)}},{{mb_q8_d2_s0,sizeof(mb_q8_d2_s0)},{mb_q8_d2_s25,sizeof(mb_q8_d2_s25)},{mb_q8_d2_s50,sizeof(mb_q8_d2_s50)},{mb_q8_d2_s75,sizeof(mb_q8_d2_s75)},{mb_q8_d2_s100,sizeof(mb_q8_d2_s100)},{mb_q8_d2_s150,sizeof(mb_q8_d2_s150)},{mb_q8_d2_s200,sizeof(mb_q8_d2_s200)}},{{mb_q8_d3_s0,sizeof(mb_q8_d3_s0)},{mb_q8_d3_s25,sizeof(mb_q8_d3_s25)},{mb_q8_d3_s50,sizeof(mb_q8_d3_s50)},{mb_q8_d3_s75,sizeof(mb_q8_d3_s75)},{mb_q8_d3_s100,sizeof(mb_q8_d3_s100)},{mb_q8_d3_s150,sizeof(mb_q8_d3_s150)},{mb_q8_d3_s200,sizeof(mb_q8_d3_s200)}},{{mb_q8_d4_s0,sizeof(mb_q8_d4_s0)},{mb_q8_d4_s25,sizeof(mb_q8_d4_s25)},{mb_q8_d4_s50,sizeof(mb_q8_d4_s50)},{mb_q8_d4_s75,sizeof(mb_q8_d4_s75)},{mb_q8_d4_s100,sizeof(mb_q8_d4_s100)},{mb_q8_d4_s150,sizeof(mb_q8_d4_s150)},{mb_q8_d4_s200,sizeof(mb_q8_d4_s200)}}},{{{mb_q16_d0_s0,sizeof(mb_q16_d0_s0)},{mb_q16_d0_s25,sizeof(mb_q16_d0_s25)},{mb_q16_d0_s50,sizeof(mb_q16_d0_s50)},{mb_q16_d0_s75,sizeof(mb_q16_d0_s75)},{mb_q16_d0_s100,sizeof(mb_q16_d0_s100)},{mb_q16_d0_s150,sizeof(mb_q16_d0_s150)},{mb_q16_d0_s200,sizeof(mb_q16_d0_s200)}},{{mb_q16_d1_s0,sizeof(mb_q16_d1_s0)},{mb_q16_d1_s25,sizeof(mb_q16_d1_s25)},{mb_q16_d1_s50,sizeof(mb_q16_d1_s50)},{mb_q16_d1_s75,sizeof(mb_q16_d1_s75)},{mb_q16_d1_s100,sizeof(mb_q16_d1_s100)},{mb_q16_d1_s150,sizeof(mb_q16_d1_s150)},{mb_q16_d1_s200,sizeof(mb_q16_d1_s200)}},{{mb_q16_d2_s0,sizeof(mb_q16_d2_s0)},{mb_q16_d2_s25,sizeof(mb_q16_d2_s25)},{mb_q16_d2_s50,sizeof(mb_q16_d2_s50)},{mb_q16_d2_s75,sizeof(mb_q16_d2_s75)},{mb_q16_d2_s100,sizeof(mb_q16_d2_s100)},{mb_q16_d2_s150,sizeof(mb_q16_d2_s150)},{mb_q16_d2_s200,sizeof(mb_q16_d2_s200)}},{{mb_q16_d3_s0,sizeof(mb_q16_d3_s0)},{mb_q16_d3_s25,sizeof(mb_q16_d3_s25)},{mb_q16_d3_s50,sizeof(mb_q16_d3_s50)},{mb_q16_d3_s75,sizeof(mb_q16_d3_s75)},{mb_q16_d3_s100,sizeof(mb_q16_d3_s100)},{mb_q16_d3_s150,sizeof(mb_q16_d3_s150)},{mb_q16_d3_s200,sizeof(mb_q16_d3_s200)}},{{mb_q16_d4_s0,sizeof(mb_q16_d4_s0)},{mb_q16_d4_s25,sizeof(mb_q16_d4_s25)},{mb_q16_d4_s50,sizeof(mb_q16_d4_s50)},{mb_q16_d4_s75,sizeof(mb_q16_d4_s75)},{mb_q16_d4_s100,sizeof(mb_q16_d4_s100)},{mb_q16_d4_s150,sizeof(mb_q16_d4_s150)},{mb_q16_d4_s200,sizeof(mb_q16_d4_s200)}}}};
+static std::unordered_map<uint64_t,std::array<pipeline,7>> car_native;
+static std::unordered_map<uint64_t,std::array<pipeline,14>> car_clones;
+static std::unordered_map<uint64_t,std::array<pipeline,7>> unfiltered_native;
+static std::unordered_map<uint64_t,std::array<pipeline,14>> unfiltered_clones;
 static std::atomic<int> bloom_edge_test{2};
-static std::unordered_map<uint64_t,std::array<pipeline,7>> strong_clones;
+static std::unordered_map<uint64_t,std::array<pipeline,14>> strong_clones;
 static std::unordered_map<uint64_t,std::array<pipeline,28>> strong_native;
-static std::unordered_map<uint64_t,std::array<pipeline,7>> thin_clones;
-static std::unordered_map<uint64_t,std::array<pipeline,7>> clones;
+static std::unordered_map<uint64_t,std::array<pipeline,14>> thin_clones;
+static std::unordered_map<uint64_t,std::array<pipeline,14>> clones;
 static std::unordered_map<uint64_t,std::array<pipeline,7>> native_clones;
 static thread_local bool internal=false;
 static std::atomic<int> selected{9};
-static std::atomic<int> quality{2};
-static constexpr int qualities[]={0,16,32,64};
+static std::atomic<int> quality{1};
+static constexpr int qualities[]={0,8,16,16};
 static std::unordered_map<uint64_t,std::array<pipeline,28>> quality_clones;
 static std::atomic<unsigned long long> last_poll{0};
 static std::atomic<unsigned> swaps{0};
@@ -181,8 +214,8 @@ static void poll_controls() {
     value = value < 0 ? 0 : (value > 200 ? 200 : value);
     int index=0; for(int i=1;i<7;++i) if(std::abs(value-steps[i])<std::abs(value-steps[index])) index=i;
     selected.store(mode?index:index+7);
-    int q=GetPrivateProfileIntA("MotionBlur","Samples",32,".\\F125Enhanced.ini");
-    quality.store(q==16?1:q==64?3:q==0?0:2);
+    int q=GetPrivateProfileIntA("MotionBlur","Samples",8,".\\F125Enhanced.ini");
+    quality.store(q>=16?2:1);
     soft_rejection.store(fps_limiter::clamp(GetPrivateProfileIntA("MotionBlur","SoftRejection",0,".\\F125Enhanced.ini"),0,4));
     sharpening.store((fps_limiter::clamp(GetPrivateProfileIntA("ImageQuality","Sharpening",0,".\\F125Enhanced.ini"),0,100)+5)/10);
     lighting::load();
@@ -196,8 +229,8 @@ static void overlay(effect_runtime *) {
     char label[32]; snprintf(label,sizeof(label),"%d%%",steps[preset]);
     changed=ImGui::SliderInt("Shutter speed",&preset,0,6,label) || changed;
     int q=quality.load();
-    if(mode) ImGui::TextUnformatted("Samples: 32 (+center), native fallback experiment");
-    else changed=ImGui::Combo("Native samples",&q,"Stock\0" "16 (+center)\0" "32 (+center)\0" "64 (+center)\0") || changed;
+    int preset_quality=q-1;
+    if(ImGui::Combo("Motion blur quality",&preset_quality,"Performance (8)\0Quality (16)\0")){q=preset_quality+1;changed=true;}
     int soft=soft_rejection.load();
     if(ImGui::Combo("Sample rejection",&soft,"Stock rejection\0Moderate relaxation\0Aggressive relaxation\0Disabled (Vector experiment)\0Car protection (refined experimental)\0")){
         soft_rejection.store(soft);
@@ -214,7 +247,7 @@ static void overlay(effect_runtime *) {
         char s[16];snprintf(s,sizeof(s),"%d",sharp*10);
         WritePrivateProfileStringA("ImageQuality","Sharpening",s,".\\F125Enhanced.ini");
     }
-    if(ImGui::Button("Restore defaults")) {mode=0;preset=2;q=2;changed=true;}
+    if(ImGui::Button("Restore defaults")) {mode=0;preset=2;q=1;changed=true;}
     if(changed) {
         selected.store(mode?preset:preset+7);
         quality.store(q);
@@ -350,22 +383,23 @@ static void on_pipeline(device *dev,pipeline_layout layout,uint32_t count,const 
             continue;
         }
         if(subs[i].type!=pipeline_subobject_type::pixel_shader || !is_mb(h))continue;
-        std::array<pipeline,7> replacement{}, native{}, thin{}, strong{}, unfiltered{}, no_depth{}, car_mask{}, car_depth{};
+        std::array<pipeline,14> replacement{},thin{},strong{},unfiltered{},car_mask{}; std::array<pipeline,7> native{},no_depth{},car_depth{};
         if(h==0x0fb42390d3d14167ull || h==0x801bc1458756ac41ull) {
             std::vector<pipeline_subobject> copy(subs,subs+count);
             internal=true;
-            for(int j=0;j<7;++j) {
-                shader_desc shader=d; shader.code=variants[j].data; shader.code_size=variants[j].size; shader.entry_point=nullptr;
+            for(int k=0;k<2;++k) for(int j=0;j<7;++j) {
+                int ix=k*7+j;
+                shader_desc shader=d; shader.code=vector_variants[k][0][j].data; shader.code_size=vector_variants[k][0][j].size; shader.entry_point=nullptr;
                 copy[i].data=&shader;
-                if(!dev->create_pipeline(layout,count,copy.data(),&replacement[j])) replacement[j]={};
-                shader.code=thin_variants[j].data;shader.code_size=thin_variants[j].size;
-                if(!dev->create_pipeline(layout,count,copy.data(),&thin[j]))thin[j]={};
-                shader.code=strong_variants[j].data;shader.code_size=strong_variants[j].size;
-                if(!dev->create_pipeline(layout,count,copy.data(),&strong[j]))strong[j]={};
-                shader.code=unfiltered_variants[j].data;shader.code_size=unfiltered_variants[j].size;
-                if(!dev->create_pipeline(layout,count,copy.data(),&unfiltered[j]))unfiltered[j]={};
-                shader.code=car_variants[j].data;shader.code_size=car_variants[j].size;
-                if(!dev->create_pipeline(layout,count,copy.data(),&car_mask[j]))car_mask[j]={};
+                if(!dev->create_pipeline(layout,count,copy.data(),&replacement[ix])) replacement[ix]={};
+                shader.code=vector_variants[k][1][j].data;shader.code_size=vector_variants[k][1][j].size;
+                if(!dev->create_pipeline(layout,count,copy.data(),&thin[ix]))thin[ix]={};
+                shader.code=vector_variants[k][2][j].data;shader.code_size=vector_variants[k][2][j].size;
+                if(!dev->create_pipeline(layout,count,copy.data(),&strong[ix]))strong[ix]={};
+                shader.code=vector_variants[k][3][j].data;shader.code_size=vector_variants[k][3][j].size;
+                if(!dev->create_pipeline(layout,count,copy.data(),&unfiltered[ix]))unfiltered[ix]={};
+                shader.code=vector_variants[k][4][j].data;shader.code_size=vector_variants[k][4][j].size;
+                if(!dev->create_pipeline(layout,count,copy.data(),&car_mask[ix]))car_mask[ix]={};
             }
             internal=false;
         }
@@ -386,7 +420,7 @@ static void on_pipeline(device *dev,pipeline_layout layout,uint32_t count,const 
         if(h==0x729704b01104a696ull || h==0xcbff463571d9a97aull) {
             std::vector<pipeline_subobject> copy(subs,subs+count);
             internal=true;
-            for(int q=1;q<4;++q) for(int j=0;j<7;++j) {
+            for(int q=1;q<3;++q) for(int j=0;j<7;++j) {
                 auto bytes=native_shutter::build(d.code,d.code_size,h,steps[j],qualities[q]);
                 if(!bytes) continue;
                 shader_desc shader=d; shader.code=bytes->GetBufferPointer(); shader.code_size=bytes->GetBufferSize(); shader.entry_point=nullptr;
@@ -399,7 +433,7 @@ static void on_pipeline(device *dev,pipeline_layout layout,uint32_t count,const 
         if(h==0x729704b01104a696ull || h==0xcbff463571d9a97aull){
             std::vector<pipeline_subobject> copy(subs,subs+count);
             internal=true;
-            for(int level=1;level<=2;++level)for(int q=0;q<4;++q)for(int j=0;j<7;++j){
+            for(int level=1;level<=2;++level)for(int q=0;q<3;++q)for(int j=0;j<7;++j){
                 auto &target=level==1?soft:aggressive;
                 auto bytes=native_shutter::build(d.code,d.code_size,h,steps[j],qualities[q],level);
                 if(!bytes)continue;
@@ -412,12 +446,12 @@ static void on_pipeline(device *dev,pipeline_layout layout,uint32_t count,const 
             std::vector<pipeline_subobject> copy(subs,subs+count);
             internal=true;
             for(int j=0;j<7;++j){
-                auto bytes=native_shutter::build(d.code,d.code_size,h,steps[j],32,3);
+                auto bytes=native_shutter::build(d.code,d.code_size,h,steps[j],16,3);
                 if(!bytes)continue;
                 shader_desc shader=d;shader.code=bytes->GetBufferPointer();shader.code_size=bytes->GetBufferSize();shader.entry_point=nullptr;
                 copy[i].data=&shader;
                 if(!dev->create_pipeline(layout,count,copy.data(),&no_depth[j]))no_depth[j]={};
-                auto protected_bytes=native_shutter::build(d.code,d.code_size,h,steps[j],32,4);
+                auto protected_bytes=native_shutter::build(d.code,d.code_size,h,steps[j],16,4);
                 if(protected_bytes){
                     shader.code=protected_bytes->GetBufferPointer();shader.code_size=protected_bytes->GetBufferSize();
                     if(!dev->create_pipeline(layout,count,copy.data(),&car_depth[j]))car_depth[j]={};
@@ -472,7 +506,7 @@ static void on_destroy_pipeline(device *dev,pipeline p) {
     auto s=soft_clones.find(p.handle);if(s!=soft_clones.end()){soft=s->second;soft_clones.erase(s);}
     auto a=strong_native.find(p.handle);if(a!=strong_native.end()){aggressive=a->second;strong_native.erase(a);}}
     internal=true;for(auto x:sharp)if(x.handle)dev->destroy_pipeline(x);for(auto x:lights)if(x.handle)dev->destroy_pipeline(x);if(light_test.handle)dev->destroy_pipeline(light_test);for(auto x:soft)if(x.handle)dev->destroy_pipeline(x);for(auto x:aggressive)if(x.handle)dev->destroy_pipeline(x);internal=false;
-    std::array<pipeline,7> replacement{}, native{}, thin{}, strong{}, unfiltered{}, no_depth{}, car_mask{}, car_depth{};
+    std::array<pipeline,14> replacement{},thin{},strong{},unfiltered{},car_mask{}; std::array<pipeline,7> native{},no_depth{},car_depth{};
     std::array<pipeline,28> high{};
     { std::lock_guard<std::mutex> g(guard); auto hi=quality_clones.find(p.handle); if(hi!=quality_clones.end()){high=hi->second;quality_clones.erase(hi);} auto cm=car_clones.find(p.handle);if(cm!=car_clones.end()){car_mask=cm->second;car_clones.erase(cm);} auto cn=car_native.find(p.handle);if(cn!=car_native.end()){car_depth=cn->second;car_native.erase(cn);} auto u=unfiltered_clones.find(p.handle);if(u!=unfiltered_clones.end()){unfiltered=u->second;unfiltered_clones.erase(u);} auto nd=unfiltered_native.find(p.handle);if(nd!=unfiltered_native.end()){no_depth=nd->second;unfiltered_native.erase(nd);} mb_pipelines.erase(p.handle); auto ti=thin_clones.find(p.handle);if(ti!=thin_clones.end()){thin=ti->second;thin_clones.erase(ti);} auto si=strong_clones.find(p.handle);if(si!=strong_clones.end()){strong=si->second;strong_clones.erase(si);} auto i=clones.find(p.handle); if(i!=clones.end()){replacement=i->second;clones.erase(i);} auto n=native_clones.find(p.handle); if(n!=native_clones.end()){native=n->second;native_clones.erase(n);} }
     internal=true; for(auto q:car_mask)if(q.handle)dev->destroy_pipeline(q);for(auto q:car_depth)if(q.handle)dev->destroy_pipeline(q); for(auto q:unfiltered)if(q.handle)dev->destroy_pipeline(q);for(auto q:no_depth)if(q.handle)dev->destroy_pipeline(q); for(auto q:strong)if(q.handle)dev->destroy_pipeline(q); for(auto q:thin)if(q.handle)dev->destroy_pipeline(q); for(auto q:high) if(q.handle) dev->destroy_pipeline(q); for(auto q:replacement) if(q.handle) dev->destroy_pipeline(q); for(auto q:native) if(q.handle) dev->destroy_pipeline(q); internal=false;
@@ -517,11 +551,11 @@ static void on_bind(command_list *cl,pipeline_stage stages,pipeline p) {
       if(index<7) {
           if(shader_hash==0x729704b01104a696ull || shader_hash==0xcbff463571d9a97aull) {
               auto hi=quality_clones.find(p.handle);
-              if(hi!=quality_clones.end()) replacement=hi->second[14+index];
+              if(hi!=quality_clones.end()) replacement=hi->second[q*7+index];
               if(!replacement.handle) {auto j=native_clones.find(p.handle); if(j!=native_clones.end()) replacement=j->second[index];}
           } else if(shader_hash==0x764433b9fd3fb161ull) {
               auto j=native_clones.find(p.handle);if(j!=native_clones.end()) replacement=j->second[index];
-          } else {auto j=clones.find(p.handle);if(j!=clones.end()) replacement=j->second[index];}
+          } else {auto j=clones.find(p.handle);if(j!=clones.end()) replacement=j->second[(q-1)*7+index];}
       }
       else { auto j=native_clones.find(p.handle); if(j!=native_clones.end()) replacement=j->second[index-7]; auto hi=quality_clones.find(p.handle); if(q && hi!=quality_clones.end() && hi->second[q*7+index-7].handle) replacement=hi->second[q*7+index-7]; } }
     if(shader_hash==0x729704b01104a696ull || shader_hash==0xcbff463571d9a97aull || shader_hash==0x0fb42390d3d14167ull || shader_hash==0x801bc1458756ac41ull)fps_limiter::mark(cl);
@@ -530,20 +564,20 @@ static void on_bind(command_list *cl,pipeline_stage stages,pipeline p) {
         std::lock_guard<std::mutex> g(guard);
         // Fallback to prior unrestricted variant if protected clone failed.
         auto n=unfiltered_native.find(p.handle);if(n!=unfiltered_native.end()&&n->second[index].handle){replacement=n->second[index];thin_active=3;}
-        auto u=unfiltered_clones.find(p.handle);if(u!=unfiltered_clones.end()&&u->second[index].handle){replacement=u->second[index];thin_active=3;}
+        auto u=unfiltered_clones.find(p.handle);if(u!=unfiltered_clones.end()&&u->second[(q-1)*7+index].handle){replacement=u->second[(q-1)*7+index];thin_active=3;}
         auto cn=car_native.find(p.handle);if(cn!=car_native.end()&&cn->second[index].handle){replacement=cn->second[index];thin_active=4;}
-        auto cm=car_clones.find(p.handle);if(cm!=car_clones.end()&&cm->second[index].handle){replacement=cm->second[index];thin_active=4;}
+        auto cm=car_clones.find(p.handle);if(cm!=car_clones.end()&&cm->second[(q-1)*7+index].handle){replacement=cm->second[(q-1)*7+index];thin_active=4;}
     }else if(level==3&&index<7){
         std::lock_guard<std::mutex> g(guard);
         auto n=unfiltered_native.find(p.handle);if(n!=unfiltered_native.end()&&n->second[index].handle){replacement=n->second[index];thin_active=3;}
-        auto u=unfiltered_clones.find(p.handle);if(u!=unfiltered_clones.end()&&u->second[index].handle){replacement=u->second[index];thin_active=3;}
+        auto u=unfiltered_clones.find(p.handle);if(u!=unfiltered_clones.end()&&u->second[(q-1)*7+index].handle){replacement=u->second[(q-1)*7+index];thin_active=3;}
     }else if(level==1||level==2){
         std::lock_guard<std::mutex> g(guard);auto s=soft_clones.find(p.handle);
-        if(s!=soft_clones.end()){auto x=s->second[(index<7?2:q)*7+index%7];if(x.handle){replacement=x;thin_active=1;}}
-        if(index<7){auto t=thin_clones.find(p.handle);if(t!=thin_clones.end()){auto x=t->second[index];if(x.handle){replacement=x;thin_active=1;}}}
+        if(s!=soft_clones.end()){auto x=s->second[q*7+index%7];if(x.handle){replacement=x;thin_active=1;}}
+        if(index<7){auto t=thin_clones.find(p.handle);if(t!=thin_clones.end()){auto x=t->second[(q-1)*7+index];if(x.handle){replacement=x;thin_active=1;}}}
         if(level==2){
-            auto a=strong_native.find(p.handle);if(a!=strong_native.end()){auto x=a->second[(index<7?2:q)*7+index%7];if(x.handle){replacement=x;thin_active=2;}}
-            if(index<7){auto t=strong_clones.find(p.handle);if(t!=strong_clones.end()){auto x=t->second[index];if(x.handle){replacement=x;thin_active=2;}}}
+            auto a=strong_native.find(p.handle);if(a!=strong_native.end()){auto x=a->second[q*7+index%7];if(x.handle){replacement=x;thin_active=2;}}
+            if(index<7){auto t=strong_clones.find(p.handle);if(t!=strong_clones.end()){auto x=t->second[(q-1)*7+index];if(x.handle){replacement=x;thin_active=2;}}}
         }
     }
     if(replacement.handle) {
@@ -554,7 +588,7 @@ static void on_bind(command_list *cl,pipeline_stage stages,pipeline p) {
         std::lock_guard<std::mutex> g(guard);
         const uint64_t key=shader_hash ^ (uint64_t(index+1+q*16+(level*80))*0x9e3779b97f4a7c15ull);
         if(logfile && logged_binds.insert(key).second) {
-            fprintf(logfile,"MB bind hash=%016llx mode=%s shutter=%d samples=%d soft=%d thin_active=%d replacement=%d\n",(unsigned long long)shader_hash,index<7?"Vector":"Original",steps[index%7],index<7?32:qualities[q],level,thin_active,replacement.handle!=0);
+            fprintf(logfile,"MB bind hash=%016llx mode=%s shutter=%d samples=%d soft=%d thin_active=%d replacement=%d\n",(unsigned long long)shader_hash,index<7?"Vector":"Original",steps[index%7],qualities[q],level,thin_active,replacement.handle!=0);
             fflush(logfile);
         }
     }
