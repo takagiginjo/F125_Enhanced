@@ -118,6 +118,9 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target0 {
         wt=max(wt,coverage);
 #endif
         #endif
+        float2 adaptiveV=Decode(inputVelocityBuffer.Load(int3(q,0)));
+        if(all(isfinite(adaptiveV))){float tol=1.5+.20*max(radius,length(adaptiveV));wt*=1.0-smoothstep(tol,3.0*tol,length(adaptiveV-v));}
+        wt*=1.0-.45*abs(t);
         sum += inputRT0.Load(int3(q,0)).rgb * wt; weight += wt;
     }
 #if THIN_DETAIL == 4
