@@ -18,8 +18,8 @@ inline int display_value(int k,int v){return k==CA&&v==7?-1:steps[v];}
 inline std::array<std::atomic<int>,Count> values{};
 inline std::atomic<int> grade{0};
 inline std::atomic<int> rockport{4}; // 25% increments, 0..200%
-inline std::atomic<int> defocus{0};
-inline constexpr int grade_variant_count=13;
+inline std::atomic<int> defocus{0},vignette{0};
+inline constexpr int grade_variant_count=25;
 inline int clamp_rockport(int v){return v<0?0:v>8?8:v;}
 inline int grade_variant(){int g=grade.load();if(g!=5)return g;int r=clamp_rockport(rockport.load());return r?4+r:0;}
 inline std::atomic<bool> bloom_test{false};
@@ -94,8 +94,8 @@ inline bool patch(std::string &ir,uint64_t h,int v,int g,bool test=false){
  // Native displacement is distortedUV-originalUV, which vanishes with identity lens distortion.
  // Custom uses centered screen UV, keeping the native three-channel sampling and lens transform.
  const std::string expr="extractvalue %dx.types.CBufRet.f32 %"+cb+", 0";
- if(!native_shutter::replace_once(ir,"  %"+id+" = "+expr,"  %"+id+" = fadd float 0.000000e+00, "+fp(.002f*f)))return false;
- if(v!=0 || g){
+ if(!native_shutter::replace_once(ir,"  %"+id+" = "+expr,"  %"+id+" = fadd float 0.000000e+00, "+fp(.001f*f)))return false;
+ if(v!=0){
  // casActive (register 34.x) selects the single textureLoad path.
  // Preserve numeric SSA numbering and CFG predecessors; force its comparison true.
  const std::string casid=a?"47":"45", casval=a?"46":"44";
@@ -136,13 +136,25 @@ inline bool patch(std::string &ir,uint64_t h,int v,int g,bool test=false){
  for(int i=0;i<3;++i)if(!native_shutter::replace_once(ir,"i8 "+std::to_string(i)+", float %"+std::to_string(287+i)+")","i8 "+std::to_string(i)+", float %f125_rgb"+std::to_string(i)+")"))return false;
  }
  if(k==CA && g){
+ const int soft=g%5, shade=g/5;
+ const bool wide=h==0x527b8eb277113050ull;
+ const std::string x=wide?"11":"9", y=wide?"12":"10";
+ auto anchor=ir.find("  %"+y+" = ");if(anchor==std::string::npos)return false;
+ auto enduv=ir.find('\n',anchor);if(enduv==std::string::npos)return false;
+ ir.insert(enduv+1,
+ "  %lx = fsub float %"+x+", 5.000000e-01\n  %ly = fsub float %"+y+", 5.000000e-01\n"
+ "  %lxx = fmul float %lx, %lx\n  %lyy = fmul float %ly, %ly\n"
+ "  %lr = fadd float %lxx, %lyy\n  %ledge = fsub float %lr, 1.250000e-01\n"
+ "  %ls = fmul float %ledge, 4.000000e+00\n  %lpos = fcmp ogt float %ls, 0.000000e+00\n  %lzero = select i1 %lpos, float %ls, float 0.000000e+00\n  %lhigh = fcmp ogt float %lzero, 1.000000e+00\n  %lm = select i1 %lhigh, float 1.000000e+00, float %lzero\n"
+ "  %lw = fmul float %lm, "+fp(soft*.20f)+"\n  %lv = fmul float %lr, "+fp(-.25f*shade)+"\n  %lvig = fadd float %lv, 1.000000e+00\n");
+ unsigned stores=0;
  // Average four symmetric one-texel taps with the original RGB. Leave alpha intact.
  std::string out; unsigned taps=0,channels=0;
  std::vector<std::string> ids;
  for(size_t p=0;p<ir.size();){
   auto end=ir.find('\n',p);auto line=ir.substr(p,end-p);p=end==std::string::npos?ir.size():end+1;
   auto eq=line.find(" = ");
-  if(eq!=std::string::npos && (line.find("@dx.op.sampleLevel.f32(")!=std::string::npos || line.find("@dx.op.sample.f32(")!=std::string::npos) && line.find("call ")!=std::string::npos){
+  if(soft && eq!=std::string::npos && (line.find("@dx.op.sampleLevel.f32(")!=std::string::npos || line.find("@dx.op.sample.f32(")!=std::string::npos) && line.find("call ")!=std::string::npos){
    auto off=line.find(", i32 0, i32 0, i32 ");
    if(off!=std::string::npos){
     ids.push_back(line.substr(2,eq-2));
@@ -163,13 +175,19 @@ inline bool patch(std::string &ir,uint64_t h,int v,int g,bool test=false){
      out+="  "+t+" = extractvalue %dx.types.ResRet.f32 %lens"+std::to_string(n)+"t"+std::to_string(j)+", "+c+"\n";
      if(!j)sum=t;else{auto tmp=b+"s"+std::to_string(j);out+="  "+tmp+" = fadd fast float "+sum+", "+t+"\n";sum=tmp;}
     }
-    out+="  "+b+"avg = fmul fast float "+sum+", 2.500000e-01\n  "+b+"diff = fsub fast float "+b+"avg, "+b+"src\n  "+b+"mix = fmul fast float "+b+"diff, "+fp(g*.25f)+"\n";
+    out+="  "+b+"avg = fmul fast float "+sum+", 2.500000e-01\n  "+b+"diff = fsub fast float "+b+"avg, "+b+"src\n  "+b+"mix = fmul fast float "+b+"diff, %lw\n";
     line=line.substr(0,eq)+" = fadd fast float "+b+"src, "+b+"mix";break;
+   }
+  }
+  if(shade && line.find("call void @dx.op.storeOutput.f32(i32 5, i32 0, i32 0, i8 ")!=std::string::npos){
+   auto i=line.find(", float ");auto z=line.find(')',i);
+   if(i!=std::string::npos && z!=std::string::npos && line[i-1]>='0' && line[i-1]<='2'){
+    auto name="%vigout"+std::to_string(stores++);out+="  "+name+" = fmul float "+line.substr(i+8,z-i-8)+", %lvig\n";line.replace(i+8,z-i-8,name);
    }
   }
   out+=line+"\n";
  }
- if(!channels)return false;
+ if((soft&&!channels)||(shade&&!stores))return false;
  ir.swap(out);
  }
  return !is_native(k,v) || ((k==Bloom||k==CA) && g);
