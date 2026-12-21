@@ -26,7 +26,7 @@ inline std::array<W,4> digest(const uint8_t* b,size_t n){
  put(tail,W(n*8));put(tail+60,W(1|n*2));block(tail);return st;
 }
 struct Edit {size_t instr,operand;W token,reg,temp;};
-inline bool expand_vector(std::vector<W>& a){
+inline bool expand_vector(std::vector<W>& a,int mode){
  // Native unrolled sample pattern: preserve original vector decode, center
  // color, clamping and packed motion classification. Reuse the middle pair's
  // scratch registers and accumulator; it does not modify the span r2.
@@ -37,15 +37,14 @@ inline bool expand_vector(std::vector<W>& a){
  auto factors=[](std::vector<W>& v,size_t i,float x,float y){
    v[i]=v[i+1]=fp(x);v[i+2]=v[i+3]=fp(y);
  };
- factors(out,609,-31.f/32.f,-29.f/32.f);
- // Center + 2 initial taps + 14 pairs + one terminal tap = 32.
- for(int k=0;k<14;k++){
+ const int nT=mode==2?8:16; factors(out,609,float(1-nT)/nT,float(3-nT)/nT);
+ for(int k=0;k<(nT-4)/2;k++){
    std::vector<W> pair(a.begin()+945,a.begin()+1258);
-   factors(pair,6,float(-27+4*k)/32.f,float(-25+4*k)/32.f);
+   factors(pair,6,float(5-nT+4*k)/nT,float(7-nT+4*k)/nT);
    out.insert(out.end(),pair.begin(),pair.end());
  }
  std::vector<W> last(a.begin()+945,a.begin()+1128);
- factors(last,6,31.f/32.f,31.f/32.f);
+ factors(last,6,float(nT-1)/nT,float(nT-1)/nT);
  out.insert(out.end(),last.begin(),last.end());
  // The original final DIV reads RGB from r0.yzw, NOT r3.xyz.
  // Our replicated pair/single blocks accumulate all accepted RGB in r3.xyz.
@@ -61,7 +60,7 @@ inline bool expand_vector(std::vector<W>& a){
  out.insert(out.end(),a.begin()+1879,a.end());
  a.swap(out);a[1]=W(a.size());return true;
 }
-inline bool edit_words(std::vector<W>&a,bool mb,float shutter,float bloom,int grade,bool vector=false){
+inline bool edit_words(std::vector<W>&a,bool mb,float shutter,float bloom,int grade,int vector=0){
 
  const size_t decl=mb?47:101,first=mb?53:107;
  const W temps=mb?8:10;
@@ -80,7 +79,7 @@ inline bool edit_words(std::vector<W>&a,bool mb,float shutter,float bloom,int gr
  }
  if(!added&&!vector)return false;
  for(auto e:edits){if(e.operand+3>=a.size()||a[e.operand]!=e.token||a[e.operand+1]!=0||a[e.operand+2]!=0||a[e.operand+3]!=e.reg)return false;W len=(a[e.instr]>>24)&127;if(len<3||e.operand+4>e.instr+len)return false;}
- if(vector&&(!mb||!expand_vector(a)))return false;
+ if(vector&&(!mb||!expand_vector(a,vector)))return false;
  // Descending offsets keep the exact captured instruction anchors valid.
  std::sort(edits.begin(),edits.end(),[](auto x,auto y){return x.operand>y.operand;});
  for(auto e:edits){W len=(a[e.instr]>>24)&127;a[e.instr]=(a[e.instr]&~0x7f000000u)|((len-2)<<24);a[e.operand]=0x00100000u|(e.token&0xfffu);a[e.operand+1]=e.temp;a.erase(a.begin()+e.operand+2,a.begin()+e.operand+4);}
@@ -159,7 +158,7 @@ inline bool white_balance_words(std::vector<W>& a,float kelvin){
  a.insert(a.begin()+41,std::begin(mov),std::end(mov));a[1]=W(a.size());
  size_t i=2;while(i<a.size()){size_t len=(a[i]>>24)&127;if((a[i]&2047)==53){if(i+1>=a.size())return false;len=a[i+1];}if(!len||len>a.size()-i)return false;i+=len;}return i==a.size();
 }
-inline Bytes patch(const void* raw,size_t n,bool mb,float shutter,float bloom,int grade,bool vector=false,float sharp=-1.f,int bk=-1,float factor=1.f,float white_balance=0.f){
+inline Bytes patch(const void* raw,size_t n,bool mb,float shutter,float bloom,int grade,int vector=0,float sharp=-1.f,int bk=-1,float factor=1.f,float white_balance=0.f){
  if(!raw||n<32||n>1024*1024)return{};auto b=(const uint8_t*)raw;
  auto h=fnv(raw,n);if(memcmp(b,"DXBC",4)||get(b+24)!=n||(white_balance>0?h!=0x9dcf875c1b898c0full:bk>=0?bloom_kind(h)!=bk:h!=(sharp>=0?0xb26c5d68456ea670ull:mb?0xbbd6b5af64984179ull:0x95ba586eec699442ull)))return{};
  auto old=digest(b+20,n-20);if(memcmp(old.data(),b+4,16))return{};

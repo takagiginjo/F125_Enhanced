@@ -33,7 +33,7 @@ void overlay(effect_runtime*){
  char sl[32],bl[32];snprintf(sl,sizeof(sl),"%d%%%%",shutter_steps[s]);snprintf(bl,sizeof(bl),"%d%%%%",bloom_steps[b]);
  ImGui::TextUnformatted("Native graphics — experimental v0.4.1");
  int vm=vector_mode.load(),sh=sharpen.load();
- if(ImGui::Combo("Motion blur",&vm,"Original\0Vector Motion Blur (32 samples)\0")){vector_mode.store(vm);save("Vector",vm);}
+ if(ImGui::Combo("Motion blur",&vm,"Original\0Vector Quality (16)\0Vector Performance (8)\0")){vector_mode.store(vm);save("Vector",vm);}
  char sf[16];snprintf(sf,sizeof(sf),"%d%%%%",sh*10);
  if(ImGui::SliderInt("Custom sharpening",&sh,0,20,sf)){sharpen.store(sh);save("Sharpening",sh*10);}
  ImGui::Text("Vector variants: %u | Sharpen variants: %u",mb_ready.load(),sharp_ready.load());
@@ -57,7 +57,7 @@ void overlay(effect_runtime*){
  ImGui::Text("Radius variants: %u | Threshold variants: %u",radius_ready.load(),threshold_ready.load());
  ImGui::TextUnformatted("Grade is RGB balance preview; streaks, lens flare, AO and fog not yet mapped.");
  if(ImGui::Button("Restore defaults")){shutter.store(2);bloom.store(3);radius.store(3);threshold.store(3);white_balance.store(0);save("WhiteBalance",0);grade.store(0);save("Radius",100);save("Threshold",100);vector_mode.store(0);sharpen.store(0);save("Vector",0);save("Sharpening",0);save("ShutterSpeed",50);save("Bloom",100);save("Grade",0);}
- ImGui::TextUnformatted("Original = stock sampling; Vector = native velocity, 32 taps. Missing variants fall back to stock.");
+ ImGui::TextUnformatted("Original = stock sampling; Vector = native velocity, 8/16 taps. Missing variants fall back to stock.");
  ImGui::Separator();
  ImGui::TextUnformatted("Temporal upscaling (experimental)");
  int backend=grid_upscale::mode();
@@ -76,14 +76,14 @@ void init_pipeline(device*dev,pipeline_layout layout,uint32_t count,const pipeli
   auto d=*static_cast<const shader_desc*>(subs[i].data);if(!d.code||!d.code_size)continue;
   auto h=grid::fnv(d.code,d.code_size);bool mb=h==0xbbd6b5af64984179ull, sharp=h==0xb26c5d68456ea670ull;int bk=grid::bloom_kind(h);bool wb=h==0x9dcf875c1b898c0full;if(!mb&&!sharp&&!wb&&bk<0&&h!=0x95ba586eec699442ull)continue;
   variants v;v.kind=mb?1:sharp?2:wb?6:bk>=0?bk:0;std::vector<pipeline_subobject> copy(subs,subs+count);internal=true;int ok=0,attempted=0;
-  for(int k=0;k<(mb?14:sharp?21:wb?wb_count:bk>=0?10:grade_count*bloom_count);k++){
+  for(int k=0;k<(mb?21:sharp?21:wb?wb_count:bk>=0?10:grade_count*bloom_count);k++){
    int s=mb?k%7:2,b=mb||sharp||wb||bk>=0?3:k%12,g=mb||sharp||wb||bk>=0?0:k/12;
    if(wb&&k==0)continue;
    if(bk>=0&&(k==0||k==3))continue;
    if(!wb&&bk<0&&!sharp&&s==2&&b==3&&g==0&&(!mb||k<7))continue;
    if(sharp&&k==10)continue; // 100% is stock copy kernel
    ++attempted;
-   auto bytes=grid::patch(d.code,d.code_size,mb,shutter_steps[s]/50.f,bloom_steps[b]/100.f,g,mb&&k>=7,sharp?k/10.f:-1.f,bk,bk>=0?bloom_steps[k]/100.f:1.f,wb?float(wb_steps[k]):0.f);
+   auto bytes=grid::patch(d.code,d.code_size,mb,shutter_steps[s]/50.f,bloom_steps[b]/100.f,g,mb?k/7:0,sharp?k/10.f:-1.f,bk,bk>=0?bloom_steps[k]/100.f:1.f,wb?float(wb_steps[k]):0.f);
    if(bytes.empty())continue;
    ID3DBlob* dis=nullptr;HRESULT hr=D3DDisassemble(bytes.data(),bytes.size(),0,nullptr,&dis);if(dis)dis->Release();if(FAILED(hr))continue;
    shader_desc replacement=d;replacement.code=bytes.data();replacement.code_size=bytes.size();replacement.entry_point=nullptr;copy[i].data=&replacement;
@@ -102,7 +102,7 @@ void destroy_pipeline(device*dev,pipeline p){
 void bind(command_list*cl,pipeline_stage stages,pipeline p){
  if(internal||cl->get_device()->get_api()!=device_api::d3d12||!(uint32_t(stages)&(uint32_t(pipeline_stage::compute_shader)|uint32_t(pipeline_stage::pixel_shader))))return;
  pipeline target{};
- {std::lock_guard<std::mutex>lock(mutex);auto i=sets.find(p.handle);if(i==sets.end())return;auto& v=i->second;int index=v.kind==1?shutter.load()+7*vector_mode.load():v.kind==2?sharpen.load():v.kind==3||v.kind==4?radius.load():v.kind==5?threshold.load():v.kind==6?white_balance.load():grade.load()*12+bloom.load();target=v.p[index];if(!target.handle&&v.kind==1&&index>=7)target=v.p[index-7];}
+ {std::lock_guard<std::mutex>lock(mutex);auto i=sets.find(p.handle);if(i==sets.end())return;auto& v=i->second;int index=v.kind==1?shutter.load()+7*vector_mode.load():v.kind==2?sharpen.load():v.kind==3||v.kind==4?radius.load():v.kind==5?threshold.load():v.kind==6?white_balance.load():grade.load()*12+bloom.load();target=v.p[index];if(!target.handle&&v.kind==1&&index>=7)target=v.p[index%7];}
  if(target.handle){internal=true;cl->bind_pipeline(stages,target);internal=false;}
 }
 }
@@ -117,7 +117,7 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE a,HMODULE r){
  threshold.store(std::clamp(nearest(GetPrivateProfileIntA("Graphics","Threshold",100,ini),bloom_steps,12),1,9));
  grade.store(std::clamp(int(GetPrivateProfileIntA("Graphics","Grade",0,ini)),0,grade_count-1));
  white_balance.store(nearest(GetPrivateProfileIntA("Graphics","WhiteBalance",0,ini),wb_steps,wb_count));
- vector_mode.store(GetPrivateProfileIntA("Graphics","Vector",0,ini)!=0);
+ vector_mode.store(GetPrivateProfileIntA("Graphics","Vector",0,ini)%3u);
  sharpen.store(std::clamp(int(GetPrivateProfileIntA("Graphics","Sharpening",0,ini))/10,0,20));
  grid_upscale::init();
  reshade::register_overlay("GRID Legends Enhanced",overlay);
