@@ -161,7 +161,7 @@ inline bool patch(std::string &ir,uint64_t h,int v,int g,bool test=false){
     // Blur residual is computed exclusively at fixed UV, never at shifted CA coordinates.
     auto fixed=line;
     auto uv=fixed.find(", float %",fixed.find("@dx.op.sample"));
-    if(uv==std::string::npos)continue;
+    if(uv==std::string::npos)return false;
     auto mid=fixed.find(',',uv+1),stop=fixed.find(',',mid+1);
     if(mid==std::string::npos||stop==std::string::npos||stop>=off)return false;
     fixed.replace(uv,stop-uv,", float %"+x+", float %"+y);
