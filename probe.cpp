@@ -199,7 +199,7 @@ static void save_bloom_edge(int edge){
     }
 }
 static pipeline select_light(const light_set &s,int &v,int &g,bool &test){
-    v=lighting::values[s.kind].load();g=s.kind==lighting::Bloom?lighting::grade_variant():0;
+    v=lighting::values[s.kind].load();g=s.kind==lighting::Bloom?lighting::grade_variant():(s.kind==lighting::CA?lighting::defocus.load():0);
     int edge=bloom_edge_test.load();
     if(edge && s.kind==lighting::Radius)v=edge==1?lighting::neutral:5; // 100 or 150%
     if(edge && s.kind==lighting::Threshold)v=edge==1?lighting::neutral:2; // 100 or 75%
@@ -271,6 +271,13 @@ static void overlay(effect_runtime *) {
         lighting::rockport.store(rp);lighting::grade.store(5);lighting::save();log_lighting_ui("rockport");
     }
     if(g==5)ImGui::TextUnformatted("Rockport: warm amber balance and reduced saturation. 0% = native grade.");
+    ImGui::TextUnformatted("Lens | Chromatic aberration and defocus");
+    int lensSoft=lighting::defocus.load();
+    if(ImGui::SliderInt("Defocus",&lensSoft,0,4,"%d / 4",ImGuiSliderFlags_AlwaysClamp)){
+        lighting::defocus.store(lensSoft);
+        WritePrivateProfileStringA("Lighting","DefocusStep",std::to_string(lensSoft).c_str(),".\\F125Enhanced.ini");
+    }
+    ImGui::Text("CA pass calls: %u | Modified: %u",light_calls[lighting::CA].load(),light_modified_calls[lighting::CA].load());
     for(int i=0;i<lighting::Count;++i){
         int v=lighting::values[i].load();
         ImGui::PushID(i);
@@ -295,7 +302,7 @@ static void overlay(effect_runtime *) {
             ImGui::Text("%s: %s | binds %u | calls %u / modified %u",lighting::names[i],!seen?"not seen":state==2?"replacement bound":state==1?"native/default":"replacement unavailable",seen,light_calls[i].load(),light_modified_calls[i].load());
         }
     }
-    if(ImGui::Button("Reset lighting to native")){lighting::values[lighting::CA].store(7);save_bloom_edge(0);lighting::bloom_test.store(false);lighting::apply_preset(0);log_lighting_ui("reset");}
+    if(ImGui::Button("Reset lighting to native")){lighting::defocus.store(0);WritePrivateProfileStringA("Lighting","DefocusStep","0",".\\F125Enhanced.ini");lighting::values[lighting::CA].store(7);save_bloom_edge(0);lighting::bloom_test.store(false);lighting::apply_preset(0);log_lighting_ui("reset");}
     fps_limiter::overlay();
 }
 static uint64_t hash(const void *p,size_t n) {
@@ -363,7 +370,7 @@ static void on_pipeline(device *dev,pipeline_layout layout,uint32_t count,const 
             light_set ls;ls.kind=lk;ls.hash=h;
             std::vector<pipeline_subobject> copy(subs,subs+count);
             internal=true;
-            for(int g=0;g<(lk==lighting::Bloom?lighting::grade_variant_count:1);++g)for(int v=0;v<=lighting::max_step[lk];++v){
+            for(int g=0;g<(lk==lighting::Bloom?lighting::grade_variant_count:(lk==lighting::CA?5:1));++g)for(int v=0;v<=lighting::max_step[lk];++v){
                 if(lighting::is_native(lk,v) && g==0)continue;
                 auto bytes=lighting::build(d.code,d.code_size,h,v,g);
                 if(!bytes)continue;
@@ -656,11 +663,12 @@ static void binding(command_list *cl,pipeline_layout l,uint32_t param,const char
 static void on_constants(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,uint32_t first,uint32_t count,const void*) { binding(cl,l,param,"constants",first,count); }
 static void on_descriptors(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,const descriptor_table_update &u) { binding(cl,l,param,"push_descriptors",u.binding,u.count); }
 static void on_tables(command_list *cl,shader_stage,pipeline_layout l,uint32_t first,uint32_t count,const descriptor_table*,uint32_t,const uint32_t*) { binding(cl,l,first,"tables",first,count); }
-extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.18 soft radial CA experiment";
+extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.19 soft radial CA experiment";
 extern "C" __declspec(dllexport) const char *DESCRIPTION="Native CAS bypass and experimental Vector Motion Blur";
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime) {
     if(!reshade::register_addon(addon,runtime)) return false;
     fopen_s(&logfile,"F125Enhanced.log","w");
+    lighting::defocus.store(fps_limiter::clamp(static_cast<int>(GetPrivateProfileIntA("Lighting","DefocusStep",0,".\\F125Enhanced.ini")),0,4));
     ca_probe=GetPrivateProfileIntA("Diagnostics","ChromaticProbe",1,".\\F125Enhanced.ini")!=0;
     if(ca_probe)CreateDirectoryA("F125CAProbe",nullptr);
     if(logfile)fprintf(logfile,"CA probe enabled=%d max_bytes=%zu\n",ca_probe?1:0,ca_limit);
