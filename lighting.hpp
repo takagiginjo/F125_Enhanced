@@ -95,7 +95,8 @@ inline bool patch(std::string &ir,uint64_t h,int v,int g,bool test=false){
  // Custom uses centered screen UV, keeping the native three-channel sampling and lens transform.
  const std::string expr="extractvalue %dx.types.CBufRet.f32 %"+cb+", 0";
  if(!native_shutter::replace_once(ir,"  %"+id+" = "+expr,"  %"+id+" = fadd float 0.000000e+00, "+fp(.001f*f)))return false;
- if(v!=0){
+ if(g%5 && !native_shutter::replace_once(ir,"fcmp fast une float %"+id+", 0.000000e+00","fcmp fast une float 1.000000e+00, 0.000000e+00"))return false;
+ if(v!=0 || g%5){
  // casActive (register 34.x) selects the single textureLoad path.
  // Preserve numeric SSA numbering and CFG predecessors; force its comparison true.
  const std::string casid=a?"47":"45", casval=a?"46":"44";
@@ -157,9 +158,19 @@ inline bool patch(std::string &ir,uint64_t h,int v,int g,bool test=false){
   if(soft && eq!=std::string::npos && (line.find("@dx.op.sampleLevel.f32(")!=std::string::npos || line.find("@dx.op.sample.f32(")!=std::string::npos) && line.find("call ")!=std::string::npos){
    auto off=line.find(", i32 0, i32 0, i32 ");
    if(off!=std::string::npos){
+    // Blur residual is computed exclusively at fixed UV, never at shifted CA coordinates.
+    auto fixed=line;
+    auto uv=fixed.find(", float %",fixed.find("@dx.op.sample"));
+    if(uv==std::string::npos)continue;
+    auto mid=fixed.find(',',uv+1),stop=fixed.find(',',mid+1);
+    if(mid==std::string::npos||stop==std::string::npos||stop>=off)return false;
+    fixed.replace(uv,stop-uv,", float %"+x+", float %"+y);
+    off=fixed.find(", i32 0, i32 0, i32 ");
+    if(off==std::string::npos)return false;
+    out+="  %lensbase"+std::to_string(taps)+fixed.substr(eq)+"\n";
     ids.push_back(line.substr(2,eq-2));
     for(int j=0;j<4;j++){
-     auto rhs=line.substr(eq);rhs.replace(off-eq,14,", i32 "+std::to_string((j&1)?1:-1)+", i32 "+std::to_string((j&2)?1:-1));
+     auto rhs=fixed.substr(eq);rhs.replace(off-eq,14,", i32 "+std::to_string((j&1)?1:-1)+", i32 "+std::to_string((j&2)?1:-1));
      out+="  %lens"+std::to_string(taps)+"t"+std::to_string(j)+rhs+"\n";
     }++taps;
    }
@@ -169,13 +180,14 @@ inline bool patch(std::string &ir,uint64_t h,int v,int g,bool test=false){
     auto pos=line.find(" "+ids[n]+", ");if(pos==std::string::npos)continue;
     auto c=line.substr(pos+ids[n].size()+3,1);if(c!="0"&&c!="1"&&c!="2")continue;
     auto b="%soft"+std::to_string(channels++);out+="  "+b+"src"+line.substr(eq)+"\n";
+    out+="  "+b+"center = extractvalue %dx.types.ResRet.f32 %lensbase"+std::to_string(n)+", "+c+"\n";
     std::string sum;
     for(int j=0;j<4;j++){
      auto t=b+"t"+std::to_string(j);
      out+="  "+t+" = extractvalue %dx.types.ResRet.f32 %lens"+std::to_string(n)+"t"+std::to_string(j)+", "+c+"\n";
      if(!j)sum=t;else{auto tmp=b+"s"+std::to_string(j);out+="  "+tmp+" = fadd fast float "+sum+", "+t+"\n";sum=tmp;}
     }
-    out+="  "+b+"avg = fmul fast float "+sum+", 2.500000e-01\n  "+b+"diff = fsub fast float "+b+"avg, "+b+"src\n  "+b+"mix = fmul fast float "+b+"diff, %lw\n";
+    out+="  "+b+"avg = fmul fast float "+sum+", 2.500000e-01\n  "+b+"diff = fsub fast float "+b+"avg, "+b+"center\n  "+b+"mix = fmul fast float "+b+"diff, %lw\n";
     line=line.substr(0,eq)+" = fadd fast float "+b+"src, "+b+"mix";break;
    }
   }
