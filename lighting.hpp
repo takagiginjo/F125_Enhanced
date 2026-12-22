@@ -149,7 +149,7 @@ inline bool patch(std::string &ir,uint64_t h,int v,int g,bool test=false){
  "  %ls = fmul float %ledge, 4.000000e+00\n  %lpos = fcmp ogt float %ls, 0.000000e+00\n  %lzero = select i1 %lpos, float %ls, float 0.000000e+00\n  %lhigh = fcmp ogt float %lzero, 1.000000e+00\n  %lm = select i1 %lhigh, float 1.000000e+00, float %lzero\n"
  "  %lw = fmul float %lm, "+fp(soft*.20f+(soft>2?.10f*(soft-2):0.f))+"\n  %lv = fmul float %lr, "+fp(-.25f*shade-(shade>2?.15f*(shade-2):0.f))+"\n  %lvig = fadd float %lv, 1.000000e+00\n");
  unsigned stores=0;
- // Average four symmetric one-texel taps with the original RGB. Leave alpha intact.
+ // Use a normalized 3x3 binomial kernel at fixed UV. Leave alpha intact.
  std::string out; unsigned taps=0,channels=0;
  std::vector<std::string> ids;
  for(size_t p=0;p<ir.size();){
@@ -169,8 +169,8 @@ inline bool patch(std::string &ir,uint64_t h,int v,int g,bool test=false){
     if(off==std::string::npos)return false;
     out+="  %lensbase"+std::to_string(taps)+fixed.substr(eq)+"\n";
     ids.push_back(line.substr(2,eq-2));
-    for(int j=0;j<4;j++){
-     auto rhs=fixed.substr(eq);rhs.replace(off-eq,14,", i32 "+std::to_string((j&1)?1:-1)+", i32 "+std::to_string((j&2)?1:-1));
+    for(int j=0;j<9;j++){
+     auto rhs=fixed.substr(eq);rhs.replace(off-eq,14,", i32 "+std::to_string(j%3-1)+", i32 "+std::to_string(j/3-1));
      out+="  %lens"+std::to_string(taps)+"t"+std::to_string(j)+rhs+"\n";
     }++taps;
    }
@@ -182,12 +182,17 @@ inline bool patch(std::string &ir,uint64_t h,int v,int g,bool test=false){
     auto b="%soft"+std::to_string(channels++);out+="  "+b+"src"+line.substr(eq)+"\n";
     out+="  "+b+"center = extractvalue %dx.types.ResRet.f32 %lensbase"+std::to_string(n)+", "+c+"\n";
     std::string sum;
-    for(int j=0;j<4;j++){
+    for(int j=0;j<9;j++){
      auto t=b+"t"+std::to_string(j);
      out+="  "+t+" = extractvalue %dx.types.ResRet.f32 %lens"+std::to_string(n)+"t"+std::to_string(j)+", "+c+"\n";
+     if(j%2 || j==4){
+      auto w=t+"weighted";
+      out+="  "+w+" = fmul fast float "+t+(j==4?", 4.000000e+00\n":", 2.000000e+00\n");
+      t=w;
+     }
      if(!j)sum=t;else{auto tmp=b+"s"+std::to_string(j);out+="  "+tmp+" = fadd fast float "+sum+", "+t+"\n";sum=tmp;}
     }
-    out+="  "+b+"avg = fmul fast float "+sum+", 2.500000e-01\n  "+b+"diff = fsub fast float "+b+"avg, "+b+"center\n  "+b+"mix = fmul fast float "+b+"diff, %lw\n";
+    out+="  "+b+"avg = fmul fast float "+sum+", 6.250000e-02\n  "+b+"diff = fsub fast float "+b+"avg, "+b+"center\n  "+b+"mix = fmul fast float "+b+"diff, %lw\n";
     line=line.substr(0,eq)+" = fadd fast float "+b+"src, "+b+"mix";break;
    }
   }
