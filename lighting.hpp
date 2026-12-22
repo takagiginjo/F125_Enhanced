@@ -94,7 +94,7 @@ inline bool patch(std::string &ir,uint64_t h,int v,int g,bool test=false){
  // Native displacement is distortedUV-originalUV, which vanishes with identity lens distortion.
  // Custom uses centered screen UV, keeping the native three-channel sampling and lens transform.
  const std::string expr="extractvalue %dx.types.CBufRet.f32 %"+cb+", 0";
- if(!native_shutter::replace_once(ir,"  %"+id+" = "+expr,"  %"+id+" = fadd float 0.000000e+00, "+fp(.001f*f)))return false;
+ if(!native_shutter::replace_once(ir,"  %"+id+" = "+expr,"  %"+id+" = fadd float 0.000000e+00, "+fp(.00058f*f)))return false;
  if(g%5 && !native_shutter::replace_once(ir,"fcmp fast une float %"+id+", 0.000000e+00","fcmp fast une float 1.000000e+00, 0.000000e+00"))return false;
  if(v!=0 || g%5){
  // casActive (register 34.x) selects the single textureLoad path.
@@ -147,7 +147,7 @@ inline bool patch(std::string &ir,uint64_t h,int v,int g,bool test=false){
  "  %lxx = fmul float %lx, %lx\n  %lyy = fmul float %ly, %ly\n"
  "  %lr = fadd float %lxx, %lyy\n  %ledge = fsub float %lr, 1.250000e-01\n"
  "  %ls = fmul float %ledge, 4.000000e+00\n  %lpos = fcmp ogt float %ls, 0.000000e+00\n  %lzero = select i1 %lpos, float %ls, float 0.000000e+00\n  %lhigh = fcmp ogt float %lzero, 1.000000e+00\n  %lm = select i1 %lhigh, float 1.000000e+00, float %lzero\n"
- "  %lw = fmul float %lm, "+fp(soft*.20f)+"\n  %lv = fmul float %lr, "+fp(-.25f*shade)+"\n  %lvig = fadd float %lv, 1.000000e+00\n");
+ "  %lw = fmul float %lm, "+fp(soft*.20f+(soft>2?.10f*(soft-2):0.f))+"\n  %lv = fmul float %lr, "+fp(-.25f*shade-(shade>2?.15f*(shade-2):0.f))+"\n  %lvig = fadd float %lv, 1.000000e+00\n");
  unsigned stores=0;
  // Average four symmetric one-texel taps with the original RGB. Leave alpha intact.
  std::string out; unsigned taps=0,channels=0;
