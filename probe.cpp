@@ -147,7 +147,7 @@ static void ca_use(command_list *cl,bool compute,const char *kind,uint32_t x,uin
 static constexpr int steps[]={0,25,50,75,100,150,200};
 struct blob { const void *data; size_t size; };
 static const blob sharpen_variants[2][10]={{{sharp_resize_10,sizeof(sharp_resize_10)},{sharp_resize_20,sizeof(sharp_resize_20)},{sharp_resize_30,sizeof(sharp_resize_30)},{sharp_resize_40,sizeof(sharp_resize_40)},{sharp_resize_50,sizeof(sharp_resize_50)},{sharp_resize_60,sizeof(sharp_resize_60)},{sharp_resize_70,sizeof(sharp_resize_70)},{sharp_resize_80,sizeof(sharp_resize_80)},{sharp_resize_90,sizeof(sharp_resize_90)},{sharp_resize_100,sizeof(sharp_resize_100)}},{{sharp_copy_10,sizeof(sharp_copy_10)},{sharp_copy_20,sizeof(sharp_copy_20)},{sharp_copy_30,sizeof(sharp_copy_30)},{sharp_copy_40,sizeof(sharp_copy_40)},{sharp_copy_50,sizeof(sharp_copy_50)},{sharp_copy_60,sizeof(sharp_copy_60)},{sharp_copy_70,sizeof(sharp_copy_70)},{sharp_copy_80,sizeof(sharp_copy_80)},{sharp_copy_90,sizeof(sharp_copy_90)},{sharp_copy_100,sizeof(sharp_copy_100)}}};
-static std::atomic<int> sharpening{0};
+static std::atomic<int> sharpening{0}; static std::atomic<unsigned> sbSharpHits{0},sbSharpApplied{0};
 struct sharpen_set {std::array<pipeline,10> variants{};uint64_t hash=0;};
 static std::unordered_map<uint64_t,sharpen_set> sharpen_clones;
 static std::unordered_set<uint64_t> sharpen_logged;
@@ -241,9 +241,11 @@ static void overlay(effect_runtime *) {
     if(soft==3) ImGui::TextUnformatted("Vector only: custom tap weights off; native fallback depth weight off.");
     if(soft==4) ImGui::TextUnformatted("Vector only: near-car heuristic + moving-wheel boundary rejection; native fallback wider near-depth.");
     ImGui::TextUnformatted("Native CAS: disabled");
+    ImGui::Text("CAS binds: %u | replacements: %u",sbSharpHits.load(),sbSharpApplied.load());
     int sharp=sharpening.load();
-    char sharp_fmt[16];snprintf(sharp_fmt,sizeof(sharp_fmt),"%d%%%%",sharp*10);
-    if(ImGui::SliderInt("Custom sharpening",&sharp,0,10,sharp_fmt)){
+    int sharpPct=sharp*10;
+    if(ImGui::SliderInt("Custom sharpening",&sharpPct,0,100,"%d%%",ImGuiSliderFlags_AlwaysClamp)){
+        sharp=(sharpPct+5)/10;
         sharpening.store(sharp);
         char s[16];snprintf(s,sizeof(s),"%d",sharp*10);
         WritePrivateProfileStringA("ImageQuality","Sharpening",s,".\\F125Enhanced.ini");
@@ -530,11 +532,11 @@ static void on_bind(command_list *cl,pipeline_stage stages,pipeline p) {
     pipeline sharp{};bool is_sharp=false;
     {std::lock_guard<std::mutex> g(guard);auto it=sharpen_clones.find(p.handle);
     if(it!=sharpen_clones.end()){
-        is_sharp=true;int v=sharpening.load();if(v>0)sharp=it->second.variants[v-1];
+        ++sbSharpHits;is_sharp=true;int v=sharpening.load();if(v>0)sharp=it->second.variants[v-1];
         uint64_t key=it->second.hash^(uint64_t(v+1)<<56);
         if(logfile&&sharpen_logged.insert(key).second){fprintf(logfile,"Custom sharpen bind %016llx value=%d replacement=%d\n",(unsigned long long)it->second.hash,v*10,sharp.handle!=0);fflush(logfile);}
     }}
-    if(is_sharp){{std::lock_guard<std::mutex> g(guard);auto i=light_recorded.find(cl);if(i!=light_recorded.end()){i->second.cs={};if(!i->second.ps.original.handle)light_recorded.erase(i);}}if(sharp.handle){internal=true;cl->bind_pipeline(stages,sharp);internal=false;}return;}
+    if(is_sharp){{std::lock_guard<std::mutex> g(guard);auto i=light_recorded.find(cl);if(i!=light_recorded.end()){i->second.cs={};if(!i->second.ps.original.handle)light_recorded.erase(i);}}if(sharp.handle){++sbSharpApplied;internal=true;cl->bind_pipeline(stages,sharp);internal=false;}return;}
     pipeline light{};bool is_light=false;
     {std::lock_guard<std::mutex> g(guard);
     auto it=light_clones.find(p.handle);
@@ -669,7 +671,7 @@ static void binding(command_list *cl,pipeline_layout l,uint32_t param,const char
 static void on_constants(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,uint32_t first,uint32_t count,const void*) { binding(cl,l,param,"constants",first,count); }
 static void on_descriptors(command_list *cl,shader_stage,pipeline_layout l,uint32_t param,const descriptor_table_update &u) { binding(cl,l,param,"push_descriptors",u.binding,u.count); }
 static void on_tables(command_list *cl,shader_stage,pipeline_layout l,uint32_t first,uint32_t count,const descriptor_table*,uint32_t,const uint32_t*) { binding(cl,l,first,"tables",first,count); }
-extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.22 independent lens";
+extern "C" __declspec(dllexport) const char *NAME="F125 Enhanced v0.4.23 lens and CAS diagnostics";
 extern "C" __declspec(dllexport) const char *DESCRIPTION="Native CAS bypass and experimental Vector Motion Blur";
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon,HMODULE runtime) {
     if(!reshade::register_addon(addon,runtime)) return false;
