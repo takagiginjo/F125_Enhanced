@@ -25,7 +25,7 @@ float3 sharpen(float2 pos,float3 center){
     float c=lum(resample(pos+float2(-1,0))),d=lum(resample(pos+float2(1,0)));
     float lo=min(l,min(min(a,b),min(c,d))),hi=max(l,max(max(a,b),max(c,d)));
     float range=max(hi-lo,0.0);
-    float gain=(CUSTOM_SHARPEN/100.0)*0.7*(1.0-0.5*saturate(range/max(abs(hi),0.05)));
+    float gain=(CUSTOM_SHARPEN/100.0)*1.20*(1.0-0.5*saturate(range/max(abs(hi),0.05)));
     float outL=clamp(l+(l-(a+b+c+d)*0.25)*gain,lo-range*0.08,hi+range*0.08);
     return max(center+(outL-l),0.0);
 #else
