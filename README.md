@@ -1,15 +1,40 @@
 # F1 25 Enhanced
 
-### [F1 25 — adaptive vector motion blur](https://github.com/takagiginjo/F125_Enhanced/tree/experiment/adaptive-vmb2)
-The custom shutter uses motion vectors to distinguish passing scenery from moving cars. Compare the cockpit and trackside barriers during a fast corner to judge streaking. The CAS bypass removes the game's sharpening pass.
+## Introduction
 
-[Live color experiments](https://github.com/takagiginjo/F125_Enhanced/tree/native-live-colour) are a separate development line. Check the selected build before combining changes.
+Custom single-player PC rendering tweaks for F1 25: native CAS bypass, experimental native VMB, adjustable original shutter, car/wheel rejection, and lens/lighting controls.
 
-## Finding a build
+| Supported game | Graphics enhancements |
+| --- | --- |
+| [F1 25](https://github.com/takagiginjo/F125_Enhanced/tree/experiment/adaptive-vmb2) | Adaptive camera/object VMB, 8/16 samples on adaptive builds, CAS bypass, CA and defocus, native shutter and vehicle-edge protection. |
 
-Open [GitHub Actions](https://github.com/takagiginjo/F125_Enhanced/actions) and match the branch and game to a successful run. Download its artifact if available. Experimental features vary by revision.
+Features vary by branch and build; successful compilation does not imply in-game validation. Experimental effects may need adjustment or fallback to native rendering.
+
+## How to install
+
+1. Back up your existing mod files and configuration. Close the game.
+2. Download the package for your exact game and branch from [Releases](../../releases) or a successful [Actions build](../../actions). Extract the archive; do not install probe/debug artifacts.
+3. Install [ReShade 6.8 with full add-on support](https://github.com/crosire/reshade/releases/tag/v6.8.0), where the selected package requires it. Only use add-ons where permitted (offline/single-player recommended).
+4. Follow the game's package instructions for the exact directory. Remove previous versions of the same addon; preserve any required companion folders and DLLs. Only install the game-specific binary.
+5. Launch and open the ReShade overlay (Home by default). Verify that the mod's panel appears before enabling effects.
+
+An RTX GPU and a compatible separately obtained NVIDIA runtime are required for DLSS/DLAA, where offered; they are not requirements for standalone effects unless the selected build specifically says so.
+
+Use the packaged F125 add-on and matching `F125DXC/` folder, plus `F125Enhanced.ini` in the process working directory when provided. Keep native MB enabled. Use only in modes that permit add-ons; do not bypass anti-cheat. [Native live colour experiments](https://github.com/takagiginjo/F125_Enhanced/tree/native-live-colour) are separate builds.
+
+## Menus and sliders
+
+Motion Blur: Original or Vector, shutter and rejection. Lighting: CA, bloom/colour controls and certain lens options depending on branch. CAS bypass suppresses the stock sharpening pass. Start with neutral lens settings and the lower sample preset where offered.
+
+## Acknowledgements
+
+Thanks to the ReShade and Microsoft DirectX Shader Compiler contributors and the earlier Enhanced vector motion blur work.
+
+Thanks to [crosire and the ReShade contributors](https://github.com/crosire/reshade) and the maintainers of the underlying SDKs. Custom rendering and testing by the Enhanced project, with AI-assisted development. All upstream credits and license notices remain applicable. Unofficial community mods.
 
 ---
+
+## Previous build notes
 
 # F125 Enhanced v0.4.1 experimental
 CAS bypass unchanged. ReShade 6.8.0/API 20. Experimental native Vector Motion Blur replaces apply_new PSOs 0fb42390d3d14167 and 801bc1458756ac41. Other passes stay native. Native processed velocity t4, color t0, b0 c11 and b4 c343. 32 taps, depth-order and velocity rejection are experimental.
