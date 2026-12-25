@@ -1,3 +1,16 @@
+# F1 25 Enhanced
+
+### [F1 25 — adaptive vector motion blur](https://github.com/takagiginjo/F125_Enhanced/tree/experiment/adaptive-vmb2)
+The custom shutter uses motion vectors to distinguish passing scenery from moving cars. Compare the cockpit and trackside barriers during a fast corner to judge streaking. The CAS bypass removes the game's sharpening pass.
+
+[Live color experiments](https://github.com/takagiginjo/F125_Enhanced/tree/native-live-colour) are a separate development line. Check the selected build before combining changes.
+
+## Finding a build
+
+Open [GitHub Actions](https://github.com/takagiginjo/F125_Enhanced/actions) and match the branch and game to a successful run. Download its artifact if available. Experimental features vary by revision.
+
+---
+
 # F125 Enhanced v0.4.1 experimental
 CAS bypass unchanged. ReShade 6.8.0/API 20. Experimental native Vector Motion Blur replaces apply_new PSOs 0fb42390d3d14167 and 801bc1458756ac41. Other passes stay native. Native processed velocity t4, color t0, b0 c11 and b4 c343. 32 taps, depth-order and velocity rejection are experimental.
 Install addon in permitted ReShade location; remove prior version. Place F125Enhanced.ini in process working directory. Vector=0 selects original motion blur with shutter adjustment; Vector=1 experimental. ShutterSpeed snaps to 0,25,50,75,100,150,200; 50 uses native radius. Changes affect new pipeline binds. No overlay slider. If clone fails original remains. Test 0/50/200 and original with game MB enabled; send F125Enhanced.log. Windows compilation and rendering not verified. Do not use where addons are prohibited.
